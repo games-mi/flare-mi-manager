@@ -23,6 +23,11 @@ Status:
   stashes; generated extended_items resolved to their base items; item
   filters/presets), Quests tab (steps with statuses + per-hero progress),
   Notes tab (hierarchical user notes in the DB, preserved across imports).
+- Phase 6 (polish/packaging): real item icons cropped from the game icon
+  atlases (engine/icons.txt sets), global search (Ctrl+K across items,
+  maps, enemies, NPCs, quests), game-path settings dialog (saved to
+  `settings.json` next to the DB), PyInstaller + AppImage packaging
+  (`scripts/build_appimage.sh`).
 
 Run tests:
 
@@ -42,4 +47,11 @@ Launch the UI (auto-imports on first run if the catalog is empty):
 
 ```sh
 uv run flare-mi-manager gui
+```
+
+Build a portable Linux AppImage (PyInstaller onedir + appimagetool):
+
+```sh
+sh scripts/build_appimage.sh
+# -> build/flare-mi-manager-x86_64.AppImage
 ```

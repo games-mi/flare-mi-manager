@@ -40,6 +40,12 @@ class QuestsTab(QWidget):
         self.lang = lang
         self.refresh_all()
 
+    def select_quest(self, rel_path: str) -> None:
+        for index in range(self.quest_list.count()):
+            if self.quest_list.item(index).data(Qt.ItemDataRole.UserRole) == rel_path:
+                self.quest_list.setCurrentRow(index)
+                break
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         toolbar = QHBoxLayout()

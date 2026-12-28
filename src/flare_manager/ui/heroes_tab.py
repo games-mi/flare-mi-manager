@@ -124,11 +124,13 @@ class HeroesTab(QWidget):
         saves_dir: Path | None,
         stack=None,
         lang: str = "uk",
+        icon_provider=None,
     ) -> None:
         super().__init__()
         self.conn = conn
         self.saves_dir = Path(saves_dir) if saves_dir else None
         self.lang = lang
+        self.icon_provider = icon_provider
         self.heroes: list[HeroSave] = []
         self.extended: dict[int, ExtendedItem] = {}
         self.xp_thresholds: list[tuple[int, int]] = []
@@ -326,6 +328,11 @@ class HeroesTab(QWidget):
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setData(Qt.ItemDataRole.UserRole, slot.item_id)
+                if col == 0 and self.icon_provider is not None:
+                    base_row = resolver.row(slot.item_id)
+                    icon = self.icon_provider.icon_for(base_row["icon"] if base_row else None)
+                    if icon is not None:
+                        cell.setIcon(icon)
                 table.setItem(row_index, col, cell)
         return len(visible)
 

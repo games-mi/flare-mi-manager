@@ -84,5 +84,14 @@ def test_main_window_tabs_and_data(app, tmp_path):
         ).fetchone()
         assert rows["title"] == "Перейменована"
         assert rows["body"] == "Текст нотатки"
+        # Global search finds the sword by Ukrainian name and navigates to it.
+        from flare_manager.storage import queries
+
+        found = queries.search_global(window.conn, "Меч", "uk")
+        assert ("item", "1") in {(kind, key) for kind, key, _d, _s in found}
+        window.open_search_result(("item", "1", "Меч", "unique"))
+        app.processEvents()
+        assert window.tabs.currentWidget() is window.items_tab
+        assert "Меч" in window.items_tab.detail.toPlainText()
     finally:
         window.close()

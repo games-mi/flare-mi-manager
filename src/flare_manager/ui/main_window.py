@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QLabel,
@@ -14,14 +14,19 @@ from PySide6.QtWidgets import (
     QToolBar,
 )
 
+from flare_manager.core.icons import IconAtlas
 from flare_manager.core.paths import GamePaths
 from flare_manager.storage.database import CatalogDatabase
+from flare_manager.storage.settings import AppSettings, default_settings_path
+from flare_manager.ui.global_search import GlobalSearchDialog
 from flare_manager.ui.heroes_tab import HeroesTab
+from flare_manager.ui.icons import IconProvider
 from flare_manager.ui.items_tab import ItemsTab
 from flare_manager.ui.locations_tab import LocationsTab
 from flare_manager.ui.maps_tab import MapsTab
 from flare_manager.ui.notes_tab import NotesTab
 from flare_manager.ui.quests_tab import QuestsTab
+from flare_manager.ui.settings_dialog import SettingsDialog
 from flare_manager.ui.workers import ImportWorker
 
 
@@ -31,11 +36,13 @@ class MainWindow(QMainWindow):
         db_path: Path,
         game_paths: GamePaths | None = None,
         stack=None,
+        settings_path: Path | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle("Flare MI Manager (read-only)")
         self.resize(1320, 840)
         self.db_path = Path(db_path)
+        self.settings_path = settings_path or default_settings_path(self.db_path)
         self.game_paths = game_paths
         self.stack = stack
         self.lang = "uk"
@@ -44,13 +51,23 @@ class MainWindow(QMainWindow):
         self.db = CatalogDatabase(self.db_path)
         self.conn = self.db.conn
 
+        icon_provider = None
+        if stack is not None:
+            try:
+                icon_provider = IconProvider(IconAtlas.from_stack(stack))
+            except Exception:  # noqa: BLE001 - icons are decorative; UI must still open
+                icon_provider = None
+        self.icon_provider = icon_provider
+
         self._build_toolbar()
         self.tabs = QTabWidget()
         saves_dir = game_paths.saves_dir if game_paths else None
-        self.items_tab = ItemsTab(self.conn, lang=self.lang)
+        self.items_tab = ItemsTab(self.conn, lang=self.lang, icon_provider=icon_provider)
         self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang)
         self.maps_tab = MapsTab(self.conn, stack, lang=self.lang)
-        self.heroes_tab = HeroesTab(self.conn, saves_dir, stack=stack, lang=self.lang)
+        self.heroes_tab = HeroesTab(
+            self.conn, saves_dir, stack=stack, lang=self.lang, icon_provider=icon_provider
+        )
         self.quests_tab = QuestsTab(self.conn, saves_dir, lang=self.lang)
         self.notes_tab = NotesTab(self.conn)
         self.tabs.addTab(self.items_tab, "Предмети")
@@ -82,6 +99,15 @@ class MainWindow(QMainWindow):
         import_action.triggered.connect(self.start_import)
         toolbar.addAction(import_action)
 
+        search_action = QAction("Пошук… (Ctrl+K)", self)
+        search_action.setShortcut(QKeySequence("Ctrl+K"))
+        search_action.triggered.connect(self.open_global_search)
+        toolbar.addAction(search_action)
+
+        settings_action = QAction("Налаштування шляхів…", self)
+        settings_action.triggered.connect(self.open_settings)
+        toolbar.addAction(settings_action)
+
         self.import_action = import_action
 
     def _on_lang_changed(self) -> None:
@@ -91,6 +117,44 @@ class MainWindow(QMainWindow):
         self.maps_tab.set_lang(self.lang)
         self.heroes_tab.set_lang(self.lang)
         self.quests_tab.set_lang(self.lang)
+
+    def open_global_search(self) -> None:
+        dialog = GlobalSearchDialog(self.conn, lang=self.lang, parent=self)
+        if dialog.exec() and dialog.result is not None:
+            self.open_search_result(dialog.result)
+
+    def open_search_result(self, result: tuple[str, str, str, str]) -> None:
+        from flare_manager.storage import queries
+
+        kind, key, _display, _detail = result
+        if kind == "item":
+            self.tabs.setCurrentWidget(self.items_tab)
+            self.items_tab.select_item(int(key))
+        elif kind == "map":
+            self.tabs.setCurrentWidget(self.maps_tab)
+            self.maps_tab.select_map(key)
+        elif kind == "quest":
+            self.tabs.setCurrentWidget(self.quests_tab)
+            self.quests_tab.select_quest(key)
+        elif kind == "enemy":
+            home_maps = queries.enemy_home_maps(self.conn, key)
+            self.tabs.setCurrentWidget(self.locations_tab)
+            if home_maps:
+                self.locations_tab.select_map(home_maps[0])
+        elif kind == "npc":
+            home_maps = queries.npc_home_maps(self.conn, key)
+            self.tabs.setCurrentWidget(self.locations_tab)
+            if home_maps:
+                self.locations_tab.select_map(home_maps[0])
+
+    def open_settings(self) -> None:
+        settings = AppSettings.load(self.settings_path)
+        dialog = SettingsDialog(settings, parent=self)
+        if dialog.exec():
+            dialog.collect().save(self.settings_path)
+            self.status.showMessage(
+                "Шляхи збережено. Перезапустіть застосунок, щоб вони застосувались."
+            )
 
     def _update_status_from_meta(self) -> None:
         stack_name = self.db.get_meta("stack") or "не імпортовано"

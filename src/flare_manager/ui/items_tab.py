@@ -42,10 +42,11 @@ def _short_source(path: str) -> str:
 
 
 class ItemsTab(QWidget):
-    def __init__(self, conn: sqlite3.Connection, lang: str = "uk") -> None:
+    def __init__(self, conn: sqlite3.Connection, lang: str = "uk", icon_provider=None) -> None:
         super().__init__()
         self.conn = conn
         self.lang = lang
+        self.icon_provider = icon_provider
         self._build_ui()
         self.refresh()
 
@@ -146,6 +147,15 @@ class ItemsTab(QWidget):
         splitter.setSizes([760, 420])
         root.addWidget(splitter, 1)
 
+    def select_item(self, item_id: int) -> None:
+        self._reset_filters()
+        self.search_edit.setText(str(item_id))
+        for row_index in range(self.table.rowCount()):
+            cell = self.table.item(row_index, 0)
+            if cell is not None and cell.data(Qt.ItemDataRole.UserRole) == item_id:
+                self.table.selectRow(row_index)
+                break
+
     def _reset_filters(self) -> None:
         self.search_edit.clear()
         self.quality_combo.setCurrentIndex(0)
@@ -188,11 +198,18 @@ class ItemsTab(QWidget):
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(value)
                 cell.setData(Qt.ItemDataRole.UserRole, row["item_id"])
+                if col == 1 and self.icon_provider is not None:
+                    icon = self.icon_provider.icon_for(row["icon"])
+                    if icon is not None:
+                        cell.setIcon(icon)
                 self.table.setItem(row_index, col, cell)
         self.count_label.setText(f"Знайдено предметів: {len(rows)}")
         self._current_bonus_cache = bonus_cache
         if rows:
             self.table.selectRow(0)
+            # Row 0 may stay "selected" across a filter change without
+            # emitting selectionChanged; refresh the detail pane explicitly.
+            self._show_selected()
         else:
             self.detail.clear()
 

@@ -100,6 +100,12 @@ class MapsTab(QWidget):
         self.lang = lang
         self.refresh_list()
 
+    def select_map(self, rel_path: str) -> None:
+        for index in range(self.map_list.count()):
+            if self.map_list.item(index).data(Qt.ItemDataRole.UserRole) == rel_path:
+                self.map_list.setCurrentRow(index)
+                break
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         splitter = QSplitter(Qt.Orientation.Horizontal)

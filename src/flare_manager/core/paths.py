@@ -92,12 +92,24 @@ def find_game_paths(
     manual_user_data_dir: Path | None = None,
     manual_user_config_dir: Path | None = None,
 ) -> GamePaths:
-    if manual_mods_dir is not None:
+    if (
+        manual_mods_dir is not None
+        or manual_user_data_dir is not None
+        or manual_user_config_dir is not None
+    ):
+        base = next(
+            (c for c in candidate_game_paths() if c.mods_dir.is_dir()),
+            candidate_game_paths()[0] if candidate_game_paths() else None,
+        )
         return GamePaths(
-            mods_dir=Path(manual_mods_dir),
-            user_data_dir=Path(manual_user_data_dir) if manual_user_data_dir else _home(),
+            mods_dir=Path(manual_mods_dir) if manual_mods_dir else (base.mods_dir if base else _home()),
+            user_data_dir=(
+                Path(manual_user_data_dir) if manual_user_data_dir else (base.user_data_dir if base else _home())
+            ),
             user_config_dir=(
-                Path(manual_user_config_dir) if manual_user_config_dir else _home()
+                Path(manual_user_config_dir)
+                if manual_user_config_dir
+                else (base.user_config_dir if base else _home())
             ),
             label="manual override",
         )
