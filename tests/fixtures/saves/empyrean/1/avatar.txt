@@ -10,5 +10,5 @@ carried_quantity=5,1,0
 carried=2,1,0
 spawn=maps/test.txt,7,8
 powers=50,1
-campaign=,emp_waypoint_1,emp_test_done
+campaign=,emp_waypoint_1,emp_test_done,test_init
 time_played=3600

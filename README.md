@@ -18,7 +18,11 @@ Status:
   presets, detail with loot sources), Locations (map graph with hyperspace
   waypoint edges, live hero badges, per-location detail), Maps (schematic
   top-down rendering with event/enemy/NPC overlays, zoom/pan).
-  Next: Heroes & Stash tab, Quests tab, Notes tab (phase 5).
+- Phase 5: Heroes & Stash tab (live save reading: hero level from XP table,
+  location, unlocked waypoints; equipped/carried tables; shared + private
+  stashes; generated extended_items resolved to their base items; item
+  filters/presets), Quests tab (steps with statuses + per-hero progress),
+  Notes tab (hierarchical user notes in the DB, preserved across imports).
 
 Run tests:
 

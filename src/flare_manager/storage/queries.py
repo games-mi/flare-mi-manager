@@ -123,6 +123,42 @@ def map_edges(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
+def item_by_id(conn: sqlite3.Connection, item_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
+
+
+def bonus_values(conn: sqlite3.Connection, item_id: int) -> dict[str, list[float]]:
+    result: dict[str, list[float]] = {}
+    for row in item_bonuses(conn, item_id):
+        try:
+            result.setdefault(row["stat"], []).append(float(row["value"]))
+        except ValueError:
+            continue
+    return result
+
+
+def list_quests(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM quests ORDER BY rel_path COLLATE NOCASE"
+    ).fetchall()
+
+
+def quest_steps(conn: sqlite3.Connection, quest_rel: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM quest_steps WHERE quest_rel = ? ORDER BY step_index",
+        (quest_rel,),
+    ).fetchall()
+
+
+def hyperspace_waypoints(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Waypoint portals: hyperspace events gated by emp_waypoint_* statuses."""
+    rows = conn.execute(
+        "SELECT tooltip, intermap_rel, requires_status_json FROM map_events"
+        " WHERE map_rel = 'maps/hyperspace.txt' AND intermap_rel IS NOT NULL"
+    ).fetchall()
+    return [r for r in rows if "waypoint" in (r["requires_status_json"] or "")]
+
+
 def map_layouts(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
     rows = conn.execute("SELECT map_rel, x, y FROM map_layout").fetchall()
     return {r["map_rel"]: (r["x"], r["y"]) for r in rows}

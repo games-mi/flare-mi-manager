@@ -103,6 +103,32 @@ def parse_extended_items(path: Path) -> dict[int, ExtendedItem]:
     return result
 
 
+def parse_xp_table(path: Path) -> list[tuple[int, int]]:
+    """engine/xp_table.txt: ``level=<level>,<cumulative_xp_required>`` lines."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    thresholds: list[tuple[int, int]] = []
+    for section in parse_file(path).sections:
+        for entry in section.entries:
+            if entry.key != "level":
+                continue
+            parts = [p.strip() for p in entry.value.split(",")]
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                thresholds.append((int(parts[0]), int(parts[1])))
+    return sorted(thresholds)
+
+
+def level_for_xp(xp: int | None, thresholds: list[tuple[int, int]]) -> int | None:
+    if xp is None or not thresholds:
+        return None
+    level = thresholds[0][0]
+    for lvl, required in thresholds:
+        if xp >= required:
+            level = lvl
+    return level
+
+
 def find_heroes(campaign_saves_dir: Path) -> list[HeroSave]:
     """campaign_saves_dir: saves/<campaign>/ containing numbered slot dirs."""
     base = Path(campaign_saves_dir)

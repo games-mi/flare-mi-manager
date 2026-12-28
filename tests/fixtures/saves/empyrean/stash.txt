@@ -1,3 +1,3 @@
 # flare-engine stash file: "Shared"
-quantity=3,1
-item=2,1
+quantity=3,1,2
+item=2,1,2003

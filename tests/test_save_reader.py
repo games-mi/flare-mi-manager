@@ -41,4 +41,4 @@ def test_extended_items_parsed(tmp_path):
 def test_stash_parsed():
     stash = parse_stash(SAVES / "stash.txt")
     slots = [(s.item_id, s.quantity) for s in stash.slots() if s.quantity]
-    assert slots == [(2, 3), (1, 1)]
+    assert slots == [(2, 3), (1, 1), (2003, 2)]

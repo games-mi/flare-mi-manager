@@ -26,7 +26,7 @@ def app():
 def test_main_window_tabs_and_data(app, tmp_path):
     paths = GamePaths(
         mods_dir=MINI_STACK / "mods",
-        user_data_dir=FIXTURES / "saves",
+        user_data_dir=FIXTURES,  # fixtures/saves/empyrean/...
         user_config_dir=MINI_STACK / "config/flare",
     )
     stack = build_mod_stack(paths)
@@ -37,7 +37,7 @@ def test_main_window_tabs_and_data(app, tmp_path):
 
     window = MainWindow(db_path, game_paths=paths, stack=stack)
     try:
-        assert window.tabs.count() == 3
+        assert window.tabs.count() == 6
         # Items tab populated from the fixture DB.
         assert window.items_tab.table.rowCount() == 2
         for row in range(window.items_tab.table.rowCount()):
@@ -53,5 +53,36 @@ def test_main_window_tabs_and_data(app, tmp_path):
         app.processEvents()
         assert window.maps_tab.canvas.tiles
         assert window.maps_tab.canvas.events  # intermap/chest/NPC points
+        # Heroes tab reads the fixture hero and resolves the generated item.
+        heroes = window.heroes_tab
+        assert heroes.hero_list.count() == 1
+        assert "Рівень: 3" in heroes.hero_summary.toPlainText()
+        carried_names = {
+            heroes.carried_table.item(r, 0).text()
+            for r in range(heroes.carried_table.rowCount())
+        }
+        assert any("Меч" in name for name in carried_names)
+        # Shared stash includes the generated item resolved via its base item.
+        stash_names = {
+            heroes.stash_table.item(r, 0).text() for r in range(heroes.stash_table.rowCount())
+        }
+        assert any("згенерований" in name for name in stash_names)
+        # Quests tab shows steps and marks the hero's current step.
+        quests = window.quests_tab
+        assert quests.quest_list.count() == 1
+        quests.hero_combo.setCurrentIndex(1)
+        app.processEvents()
+        assert "▸ Крок 1" in quests.detail.toPlainText()
+        # Notes tab: create + edit through the widget API.
+        note_id = window.notes_tab.create_note("Моя нотатка")
+        window.notes_tab.title_edit.setText("Перейменована")
+        window.notes_tab.body_edit.setPlainText("Текст нотатки")
+        app.processEvents()
+        assert window.notes_tab._current_id == note_id
+        rows = window.conn.execute(
+            "SELECT title, body FROM notes WHERE id = ?", (note_id,)
+        ).fetchone()
+        assert rows["title"] == "Перейменована"
+        assert rows["body"] == "Текст нотатки"
     finally:
         window.close()

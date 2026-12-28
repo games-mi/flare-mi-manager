@@ -16,9 +16,12 @@ from PySide6.QtWidgets import (
 
 from flare_manager.core.paths import GamePaths
 from flare_manager.storage.database import CatalogDatabase
+from flare_manager.ui.heroes_tab import HeroesTab
 from flare_manager.ui.items_tab import ItemsTab
 from flare_manager.ui.locations_tab import LocationsTab
 from flare_manager.ui.maps_tab import MapsTab
+from flare_manager.ui.notes_tab import NotesTab
+from flare_manager.ui.quests_tab import QuestsTab
 from flare_manager.ui.workers import ImportWorker
 
 
@@ -47,9 +50,15 @@ class MainWindow(QMainWindow):
         self.items_tab = ItemsTab(self.conn, lang=self.lang)
         self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang)
         self.maps_tab = MapsTab(self.conn, stack, lang=self.lang)
+        self.heroes_tab = HeroesTab(self.conn, saves_dir, stack=stack, lang=self.lang)
+        self.quests_tab = QuestsTab(self.conn, saves_dir, lang=self.lang)
+        self.notes_tab = NotesTab(self.conn)
         self.tabs.addTab(self.items_tab, "Предмети")
         self.tabs.addTab(self.locations_tab, "Локації")
         self.tabs.addTab(self.maps_tab, "Мапи")
+        self.tabs.addTab(self.heroes_tab, "Герої та скрині")
+        self.tabs.addTab(self.quests_tab, "Квести")
+        self.tabs.addTab(self.notes_tab, "Нотатки")
         self.setCentralWidget(self.tabs)
 
         self.status = QStatusBar()
@@ -80,6 +89,8 @@ class MainWindow(QMainWindow):
         self.items_tab.set_lang(self.lang)
         self.locations_tab.set_lang(self.lang)
         self.maps_tab.set_lang(self.lang)
+        self.heroes_tab.set_lang(self.lang)
+        self.quests_tab.set_lang(self.lang)
 
     def _update_status_from_meta(self) -> None:
         stack_name = self.db.get_meta("stack") or "не імпортовано"
@@ -107,6 +118,8 @@ class MainWindow(QMainWindow):
         self.items_tab.refresh()
         self.locations_tab.refresh_heroes()
         self.maps_tab.refresh_list()
+        self.heroes_tab.refresh_all()
+        self.quests_tab.refresh_all()
         self._update_status_from_meta()
         self.status.showMessage(
             f"Імпорт завершено: предметів {counts.get('items', 0)}, карт {counts.get('maps', 0)}"

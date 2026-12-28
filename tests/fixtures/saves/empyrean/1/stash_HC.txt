@@ -1,0 +1,3 @@
+# flare-engine stash file: "Private"
+quantity=1
+item=2

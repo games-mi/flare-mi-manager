@@ -1,0 +1,5 @@
+[item]
+id=2003,1
+level=3
+quality=mastite
+bonus=absorb_max,base:2,item_level:1
