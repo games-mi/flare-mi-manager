@@ -1,0 +1,173 @@
+"""Read queries over the imported catalog DB (used by the UI)."""
+
+from __future__ import annotations
+
+import sqlite3
+
+
+def localized(conn: sqlite3.Connection, msgid: str | None, lang: str) -> str:
+    if not msgid:
+        return ""
+    if lang == "uk":
+        row = conn.execute(
+            "SELECT msgstr FROM translations WHERE lang = 'uk' AND msgid = ?",
+            (msgid,),
+        ).fetchone()
+        if row and row[0]:
+            return row[0]
+    return msgid
+
+
+def list_bonus_stats(conn: sqlite3.Connection) -> list[tuple[str, int]]:
+    rows = conn.execute(
+        "SELECT stat, COUNT(DISTINCT item_id) AS n FROM item_bonuses"
+        " GROUP BY stat ORDER BY n DESC, stat"
+    ).fetchall()
+    return [(r["stat"], r["n"]) for r in rows]
+
+
+def list_qualities(conn: sqlite3.Connection) -> list[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT quality FROM items WHERE quality IS NOT NULL ORDER BY quality"
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def filter_items(
+    conn: sqlite3.Connection,
+    *,
+    search: str = "",
+    quality: str | None = None,
+    unique_only: bool = False,
+    quest_mode: str = "all",  # all | quest | nonquest
+    bonus_stat: str | None = None,
+    bonus_min: float | None = None,
+    level_min: int | None = None,
+    level_max: int | None = None,
+    sort: str = "name",
+) -> list[sqlite3.Row]:
+    clauses: list[str] = []
+    params: list = []
+    if search.strip():
+        clauses.append("(name LIKE ? OR CAST(item_id AS TEXT) = ?)")
+        term = search.strip()
+        params.extend([f"%{term}%", term])
+    if quality:
+        clauses.append("quality = ?")
+        params.append(quality)
+    if unique_only:
+        clauses.append("quality = 'unique' AND is_quest = 0")
+    if quest_mode == "quest":
+        clauses.append("is_quest = 1")
+    elif quest_mode == "nonquest":
+        clauses.append("is_quest = 0")
+    if bonus_stat:
+        if bonus_min is None:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM item_bonuses b WHERE b.item_id = items.item_id"
+                " AND b.stat = ?)"
+            )
+            params.append(bonus_stat)
+        else:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM item_bonuses b WHERE b.item_id = items.item_id"
+                " AND b.stat = ? AND CAST(b.value AS REAL) >= ?)"
+            )
+            params.extend([bonus_stat, bonus_min])
+    if level_min is not None:
+        clauses.append("level >= ?")
+        params.append(level_min)
+    if level_max is not None:
+        clauses.append("level <= ?")
+        params.append(level_max)
+
+    order = {
+        "name": "name COLLATE NOCASE",
+        "level": "level, name COLLATE NOCASE",
+        "price": "price DESC, name COLLATE NOCASE",
+        "id": "item_id",
+    }.get(sort, "name COLLATE NOCASE")
+
+    sql = "SELECT * FROM items"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += f" ORDER BY {order}"  # order is from a fixed whitelist above
+    return conn.execute(sql, params).fetchall()
+
+
+def item_bonuses(conn: sqlite3.Connection, item_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT stat, value FROM item_bonuses WHERE item_id = ? ORDER BY stat, value",
+        (item_id,),
+    ).fetchall()
+
+
+def item_sources(conn: sqlite3.Connection, item_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT source_type, source_ref, detail FROM item_sources"
+        " WHERE item_id = ? ORDER BY source_type, source_ref, detail",
+        (item_id,),
+    ).fetchall()
+
+
+def list_maps(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM maps ORDER BY COALESCE(title, rel_path) COLLATE NOCASE"
+    ).fetchall()
+
+
+def map_edges(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT map_rel, intermap_rel, tooltip, requires_status_json FROM map_events"
+        " WHERE intermap_rel IS NOT NULL AND intermap_rel != ''"
+    ).fetchall()
+
+
+def map_layouts(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
+    rows = conn.execute("SELECT map_rel, x, y FROM map_layout").fetchall()
+    return {r["map_rel"]: (r["x"], r["y"]) for r in rows}
+
+
+def map_detail(conn: sqlite3.Connection, rel_path: str) -> dict:
+    spawns = conn.execute(
+        "SELECT category, level, COUNT(*) AS n FROM map_enemy_spawns"
+        " WHERE map_rel = ? GROUP BY category, level ORDER BY category, level",
+        (rel_path,),
+    ).fetchall()
+    enemies: list[sqlite3.Row] = []
+    for spawn in spawns:
+        category = spawn["category"]
+        if not category:
+            continue
+        # Only bosses (defeat_status) among category matches; the full
+        # category spawn summary is shown separately in the detail pane.
+        rows = conn.execute(
+            "SELECT name, level, rel_path FROM enemies"
+            " WHERE defeat_status IS NOT NULL AND defeat_status != ''"
+            " AND (',' || categories || ',') LIKE ? ORDER BY level, name LIMIT 20",
+            (f"%,{category},%",),
+        ).fetchall()
+        enemies.extend(rows)
+
+    npcs = conn.execute(
+        "SELECT n.name, n.vendor, mn.filename FROM map_npcs mn"
+        " JOIN npcs n ON n.rel_path = mn.filename WHERE mn.map_rel = ?",
+        (rel_path,),
+    ).fetchall()
+    events = conn.execute(
+        "SELECT tooltip, event_type, intermap_rel, loot_rel, requires_status_json"
+        " FROM map_events WHERE map_rel = ? ORDER BY tooltip",
+        (rel_path,),
+    ).fetchall()
+    outgoing = conn.execute(
+        "SELECT tooltip, intermap_rel, requires_status_json FROM map_events"
+        " WHERE map_rel = ? AND intermap_rel IS NOT NULL ORDER BY tooltip",
+        (rel_path,),
+    ).fetchall()
+    return {
+        "spawns": spawns,
+        "enemies": enemies,
+        "npcs": npcs,
+        "events": events,
+        "outgoing": outgoing,
+    }

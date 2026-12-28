@@ -30,7 +30,16 @@ def main(argv: list[str] | None = None) -> int:
     stats_cmd = subparsers.add_parser("stats", help="Show catalog DB counts")
     stats_cmd.add_argument("--db", type=Path, default=default_db_path())
 
+    gui_cmd = subparsers.add_parser("gui", help="Launch the desktop UI")
+    gui_cmd.add_argument("--db", type=Path, default=default_db_path())
+    gui_cmd.add_argument("--mods-dir", type=Path, default=None)
+
     args = parser.parse_args(argv)
+
+    if args.command == "gui":
+        from flare_manager.ui.app import run_gui
+
+        return run_gui(args.db, mods_dir=args.mods_dir)
 
     if args.command == "import":
         paths = find_game_paths(manual_mods_dir=args.mods_dir)
