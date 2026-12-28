@@ -49,7 +49,7 @@ def test_main_window_tabs_and_data(app, tmp_path):
         # Locations graph built.
         assert "maps/test.txt" in window.locations_tab.nodes
         # Maps tab renders tiles for the fixture map.
-        window.maps_tab.map_list.setCurrentRow(0)
+        window.maps_tab.map_table.selectRow(0)
         app.processEvents()
         assert window.maps_tab.canvas.tiles
         assert window.maps_tab.canvas.events  # intermap/chest/NPC points
