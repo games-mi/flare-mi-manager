@@ -1,0 +1,16 @@
+# Test items
+[item]
+id=1
+name=Sword
+quality=normal
+quality=unique
+level=4
+price=500
+INCLUDE items/base/sword.txt
+bonus=crit,1
+
+[item]
+id=2
+name=Gem
+quality=normal
+INCLUDE items/base/gem.txt

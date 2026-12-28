@@ -1,0 +1,37 @@
+[header]
+width=4
+height=3
+title=Test Map
+
+[layer]
+type=background
+data=
+1,2,3,4,
+5,6,7,8,
+9,10,11,12
+
+[event]
+type=event
+location=1,2,1,1
+activate=on_trigger
+hotspot=location
+intermap=maps/other.txt,5,6
+requires_status=emp_waypoint_1
+tooltip=Other Place
+
+[event]
+type=event
+location=3,3,1,1
+activate=on_trigger
+hotspot=location
+loot=loot/chest.txt
+tooltip=Chest
+
+[enemy]
+type=0,0
+location=2,1,1,1
+
+[npc]
+type=npc
+location=0,0,1,1
+filename=npcs/test_trader.txt

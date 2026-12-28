@@ -1,0 +1,9 @@
+msgid ""
+msgstr "campaign header"
+
+msgid "Sword"
+msgstr ""
+"Меч"
+
+msgid "Gold"
+msgstr "Золото"

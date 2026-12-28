@@ -1,0 +1,10 @@
+name=Test Quest
+complete_status=test_done
+
+[quest]
+requires_status=test_init
+quest_text=Go to the test map.
+
+[quest]
+requires_status=test_init,test_done_check
+quest_text=Defeat the test goblin.

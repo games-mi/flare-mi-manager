@@ -1,0 +1,5 @@
+msgid ""
+msgstr "base header"
+
+msgid "Sword"
+msgstr "меч (base)"

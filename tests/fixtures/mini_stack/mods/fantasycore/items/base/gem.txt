@@ -1,0 +1,2 @@
+icon=20
+bonus=currency_find,5

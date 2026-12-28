@@ -1,0 +1,8 @@
+name=Test Trader
+vendor=true
+constant_stock=2:5
+random_stock=loot/test_loot.txt
+
+[dialog]
+topic=Talk
+reward_item=2,1

@@ -1,0 +1,3 @@
+# test stack
+fantasycore
+empyrean_campaign

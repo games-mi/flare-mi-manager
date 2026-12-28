@@ -1,0 +1,7 @@
+name=Test Goblin
+level=2
+categories=goblin
+xp=10
+loot=loot/test_loot.txt
+loot=1,1
+quest_loot=test_init,test_key,2

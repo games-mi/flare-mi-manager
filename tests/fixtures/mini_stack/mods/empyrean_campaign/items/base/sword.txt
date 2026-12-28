@@ -1,0 +1,4 @@
+# campaign override of the base sword definition
+equip_flags=physical
+icon=11
+bonus=dmg_melee_min,99

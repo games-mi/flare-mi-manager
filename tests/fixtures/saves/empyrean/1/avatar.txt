@@ -1,0 +1,14 @@
+## flare-engine save file ##
+name=Тест-Герой
+permadeath=0
+option=female,head_long,images/portraits/female01.png
+class=Scout,Ranger
+xp=123456
+equipped_quantity=1,0
+equipped=1,0
+carried_quantity=5,1,0
+carried=2,1,0
+spawn=maps/test.txt,7,8
+powers=50,1
+campaign=,emp_waypoint_1,emp_test_done
+time_played=3600
