@@ -72,7 +72,7 @@ class MainWindow(QMainWindow):
             self.conn, saves_dir, stack=stack, lang=self.lang, icon_provider=icon_provider
         )
         self.quests_tab = QuestsTab(self.conn, saves_dir, lang=self.lang)
-        self.notes_tab = NotesTab(self.conn)
+        self.notes_tab = NotesTab(self.conn, settings_path=self.settings_path)
         self.tabs.addTab(self.items_tab, "Предмети")
         self.tabs.addTab(self.locations_tab, "Локації")
         self.tabs.addTab(self.maps_tab, "Мапи")
@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
 
         self.status = QStatusBar()
         self.setStatusBar(self.status)
+        self.notes_tab.message.connect(self.status.showMessage)
         self._update_status_from_meta()
         if self.db.get_meta("stack") is None and stack is not None:
             self.start_import()
@@ -249,6 +250,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
+        self.notes_tab.save_state()
         self._save_window_geometry()
         self.db.close()
         super().closeEvent(event)

@@ -20,6 +20,25 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _notes_storage_or_none(value: object) -> str | None:
+    return value if value in ("db", "file") else None
+
+
+def _int_list_allowing_empty(value: object) -> list[int] | None:
+    # Unlike _int_list, an empty list is meaningful (e.g. nothing expanded).
+    if isinstance(value, list) and all(
+        isinstance(v, int) and not isinstance(v, bool) for v in value
+    ):
+        return [int(v) for v in value]
+    return None
+
+
+def _str_list_allowing_empty(value: object) -> list[str] | None:
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return list(value)
+    return None
+
+
 def _int_or_none(value: object, lo: int, hi: int) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi:
         return int(value)
@@ -47,6 +66,32 @@ def _bool_dict(value: object, keys: tuple[str, ...]) -> dict[str, bool] | None:
         if isinstance(value.get(key), bool)
     }
     return result or None
+
+
+def _editor_view(value: object) -> dict[str, int]:
+    """Sanitize a single editor view: {scroll, cursor} ({} when absent)."""
+    if not isinstance(value, dict):
+        return {}
+    scroll = _int_or_none(value.get("scroll"), 0, 100_000_000)
+    cursor = _int_or_none(value.get("cursor"), 0, 100_000_000)
+    if scroll is None or cursor is None:
+        return {}
+    return {"scroll": scroll, "cursor": cursor}
+
+
+def _editor_view_dict(value: object) -> dict[str, dict[str, int]]:
+    """Sanitize per-note editor views: {note_id: {scroll, cursor}}."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, dict[str, int]] = {}
+    for note_id, entry in value.items():
+        if not isinstance(note_id, str) or not note_id or not isinstance(entry, dict):
+            continue
+        scroll = _int_or_none(entry.get("scroll"), 0, 100_000_000)
+        cursor = _int_or_none(entry.get("cursor"), 0, 100_000_000)
+        if scroll is not None and cursor is not None:
+            result[note_id] = {"scroll": scroll, "cursor": cursor}
+    return result
 
 
 def _view_dict(value: object) -> dict[str, dict[str, float]]:
@@ -85,6 +130,28 @@ class AppSettings:
     mods_dir: str | None = None
     user_data_dir: str | None = None
     user_config_dir: str | None = None
+    # Notes tab storage: "db" (catalog SQLite, default) or "file" (.md files
+    # in notes_dir, for syncing via git); notes_dir is only used in file mode.
+    notes_storage: str | None = None
+    notes_dir: str | None = None
+    # Notes tab layout/state, kept per storage mode because DB ids and file
+    # ids live in different namespaces. Editor tabs: the pinned "current"
+    # tab plus extra tabs opened per note; active_tab is None for the pinned
+    # tab, otherwise the note id of the active extra tab. Editor views map
+    # tab/note id -> scroll/cursor (current_view is for the pinned tab).
+    notes_splitter_sizes: list[int] | None = None
+    notes_db_expanded_ids: list[int] | None = None
+    notes_db_selected_id: int | None = None
+    notes_db_open_tabs: list[int] | None = None
+    notes_db_active_tab: int | None = None
+    notes_db_current_view: dict[str, int] = field(default_factory=dict)
+    notes_db_tab_views: dict[str, dict[str, int]] = field(default_factory=dict)
+    notes_file_expanded_ids: list[str] | None = None
+    notes_file_selected_id: str | None = None
+    notes_file_open_tabs: list[str] | None = None
+    notes_file_active_tab: str | None = None
+    notes_file_current_view: dict[str, int] = field(default_factory=dict)
+    notes_file_tab_views: dict[str, dict[str, int]] = field(default_factory=dict)
     # Main window tab shown on startup (index into the tab widget).
     active_tab_index: int | None = None
     # Main window geometry on startup (normal, i.e. unmaximized, rectangle).
@@ -121,6 +188,31 @@ class AppSettings:
             mods_dir=data.get("mods_dir") or None,
             user_data_dir=data.get("user_data_dir") or None,
             user_config_dir=data.get("user_config_dir") or None,
+            notes_storage=_notes_storage_or_none(data.get("notes_storage")),
+            notes_dir=_str_or_none(data.get("notes_dir")),
+            notes_splitter_sizes=_int_list(data.get("notes_splitter_sizes")),
+            notes_db_expanded_ids=_int_list_allowing_empty(
+                data.get("notes_db_expanded_ids")
+            ),
+            notes_db_selected_id=_int_or_none(
+                data.get("notes_db_selected_id"), 1, 1000000000
+            ),
+            notes_db_open_tabs=_int_list_allowing_empty(data.get("notes_db_open_tabs")),
+            notes_db_active_tab=_int_or_none(
+                data.get("notes_db_active_tab"), 1, 1000000000
+            ),
+            notes_db_current_view=_editor_view(data.get("notes_db_current_view")),
+            notes_db_tab_views=_editor_view_dict(data.get("notes_db_tab_views")),
+            notes_file_expanded_ids=_str_list_allowing_empty(
+                data.get("notes_file_expanded_ids")
+            ),
+            notes_file_selected_id=_str_or_none(data.get("notes_file_selected_id")),
+            notes_file_open_tabs=_str_list_allowing_empty(
+                data.get("notes_file_open_tabs")
+            ),
+            notes_file_active_tab=_str_or_none(data.get("notes_file_active_tab")),
+            notes_file_current_view=_editor_view(data.get("notes_file_current_view")),
+            notes_file_tab_views=_editor_view_dict(data.get("notes_file_tab_views")),
             # Upper bound is generous; MainWindow range-checks against its tabs.
             active_tab_index=_int_or_none(data.get("active_tab_index"), 0, 1000000),
             main_window_x=_int_or_none(data.get("main_window_x"), -100000, 100000),
@@ -158,6 +250,21 @@ class AppSettings:
             "mods_dir": self.mods_dir,
             "user_data_dir": self.user_data_dir,
             "user_config_dir": self.user_config_dir,
+            "notes_storage": self.notes_storage,
+            "notes_dir": self.notes_dir,
+            "notes_splitter_sizes": self.notes_splitter_sizes,
+            "notes_db_expanded_ids": self.notes_db_expanded_ids,
+            "notes_db_selected_id": self.notes_db_selected_id,
+            "notes_db_open_tabs": self.notes_db_open_tabs,
+            "notes_db_active_tab": self.notes_db_active_tab,
+            "notes_db_current_view": self.notes_db_current_view,
+            "notes_db_tab_views": self.notes_db_tab_views,
+            "notes_file_expanded_ids": self.notes_file_expanded_ids,
+            "notes_file_selected_id": self.notes_file_selected_id,
+            "notes_file_open_tabs": self.notes_file_open_tabs,
+            "notes_file_active_tab": self.notes_file_active_tab,
+            "notes_file_current_view": self.notes_file_current_view,
+            "notes_file_tab_views": self.notes_file_tab_views,
             "active_tab_index": self.active_tab_index,
             "main_window_x": self.main_window_x,
             "main_window_y": self.main_window_y,
