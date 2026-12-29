@@ -64,7 +64,9 @@ class MainWindow(QMainWindow):
         saves_dir = game_paths.saves_dir if game_paths else None
         self.items_tab = ItemsTab(self.conn, lang=self.lang, icon_provider=icon_provider)
         self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang)
-        self.maps_tab = MapsTab(self.conn, stack, lang=self.lang)
+        self.maps_tab = MapsTab(
+            self.conn, stack, lang=self.lang, settings_path=self.settings_path
+        )
         self.heroes_tab = HeroesTab(
             self.conn, saves_dir, stack=stack, lang=self.lang, icon_provider=icon_provider
         )

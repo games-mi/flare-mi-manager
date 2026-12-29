@@ -71,4 +71,6 @@ class SettingsDialog(QDialog):
             mods_dir=self.mods_edit.text().strip() or None,
             user_data_dir=self.user_data_edit.text().strip() or None,
             user_config_dir=self.user_config_edit.text().strip() or None,
+            maps_splitter_sizes=self.settings.maps_splitter_sizes,
+            maps_sections_splitter_sizes=self.settings.maps_sections_splitter_sizes,
         )

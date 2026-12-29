@@ -43,6 +43,7 @@ from flare_manager.core.flare_format import ParsedFile, parse_file
 from flare_manager.core.mod_stack import ModStack
 from flare_manager.core.models import MapInfo
 from flare_manager.storage import queries
+from flare_manager.storage.settings import AppSettings
 
 # Marker colours, one per filter category (same hues as the filter dots).
 KIND_COLORS = {
@@ -75,9 +76,9 @@ _STYLESHEET = """
 #mapHeader { background: #131927; border-bottom: 1px solid #27334a; }
 #mapTitle { font-size: 14px; font-weight: 700; color: #f1f5f9; }
 #mapHint { color: #8fa0b8; font-size: 12px; }
-#saveButton { background: #f5a623; color: #241703; border: 1px solid #f5a623;
-              font-weight: 700; border-radius: 8px; padding: 9px 10px; }
-#saveButton:hover { background: #ffb63e; }
+#mapActionButton { background: #232f45; color: #e6ebf2; border: 1px solid #33415e;
+                   border-radius: 6px; padding: 3px 4px; font-size: 11px; }
+#mapActionButton:hover { background: #2e3c58; }
 QPushButton { background: #232f45; color: #e6ebf2; border: 1px solid #33415e;
               border-radius: 7px; padding: 7px 10px; }
 QPushButton:hover { background: #2e3c58; }
@@ -477,12 +478,19 @@ def _layer_grid(parsed: ParsedFile, layer_type: str) -> list[list[int]]:
 
 
 class MapsTab(QWidget):
-    def __init__(self, conn: sqlite3.Connection, stack: ModStack | None, lang: str = "uk") -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        stack: ModStack | None,
+        lang: str = "uk",
+        settings_path: Path | None = None,
+    ) -> None:
         super().__init__()
         self.setObjectName("mapsTab")
         self.conn = conn
         self.stack = stack
         self.lang = lang
+        self.settings_path = Path(settings_path) if settings_path else None
         self._current_info: MapInfo | None = None
         self._current_rel: str | None = None
         self._current_en: str = ""
@@ -514,15 +522,16 @@ class MapsTab(QWidget):
         return cell.data(Qt.ItemDataRole.UserRole) if cell else None
 
     # -- UI construction -----------------------------------------------------
-    def _section(self, title: str) -> tuple[QFrame, QVBoxLayout]:
+    def _section(self, title: str | None = None) -> tuple[QFrame, QVBoxLayout]:
         frame = QFrame()
         frame.setObjectName("mapSection")
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
-        heading = QLabel(title)
-        heading.setObjectName("sectionTitle")
-        layout.addWidget(heading)
+        if title:
+            heading = QLabel(title)
+            heading.setObjectName("sectionTitle")
+            layout.addWidget(heading)
         return frame, layout
 
     def _filter_row(
@@ -553,15 +562,17 @@ class MapsTab(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
 
         # ---- left panel ---------------------------------------------------
-        panel = QWidget()
-        panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(10, 10, 10, 10)
-        panel_layout.setSpacing(10)
+        # Scrollable info sections (filters / statistics / details); the
+        # maps section sits above it, separated by a vertical splitter.
+        info_panel = QWidget()
+        info_layout = QVBoxLayout(info_panel)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.setSpacing(10)
 
-        maps_frame, maps_layout = self._section("1. КАРТИ")
+        maps_frame, maps_layout = self._section("Мапи")
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Пошук: назва EN / UA або файл…")
         self.search_edit.textChanged.connect(self._apply_search)
@@ -592,21 +603,26 @@ class MapsTab(QWidget):
         maps_layout.addWidget(self.count_label)
 
         view_row = QHBoxLayout()
+        view_row.setSpacing(6)
         self.angle_button = QPushButton("Кут: 45° (як у грі)")
+        self.angle_button.setObjectName("mapActionButton")
+        self.angle_button.setFixedHeight(26)
         self.angle_button.clicked.connect(self._toggle_angle)
         self.center_button = QPushButton("Центрувати")
+        self.center_button.setObjectName("mapActionButton")
+        self.center_button.setFixedHeight(26)
         self.center_button.clicked.connect(self._center_current)
-        view_row.addWidget(self.angle_button, 1)
-        view_row.addWidget(self.center_button, 1)
+        self.save_button = QPushButton("Зберегти PNG")
+        self.save_button.setObjectName("mapActionButton")
+        self.save_button.setFixedHeight(26)
+        self.save_button.setToolTip("Зберегти карту як PNG")
+        self.save_button.clicked.connect(self._save_png)
+        view_row.addWidget(self.angle_button, 5)
+        view_row.addWidget(self.center_button, 3)
+        view_row.addWidget(self.save_button, 4)
         maps_layout.addLayout(view_row)
 
-        self.save_button = QPushButton("Зберегти карту як PNG")
-        self.save_button.setObjectName("saveButton")
-        self.save_button.clicked.connect(self._save_png)
-        maps_layout.addWidget(self.save_button)
-        panel_layout.addWidget(maps_frame, 1)
-
-        filters_frame, filters_layout = self._section("2. ФІЛЬТРИ ОБ'ЄКТІВ")
+        filters_frame, filters_layout = self._section("ФІЛЬТРИ ОБ'ЄКТІВ")
         self.show_collision_check, collision_row = self._filter_row(
             "#8a99ae", "Стіни / рельєф (collision)", True
         )
@@ -645,9 +661,9 @@ class MapsTab(QWidget):
             events_row,
         ):
             filters_layout.addWidget(filter_row_widget)
-        panel_layout.addWidget(filters_frame)
+        info_layout.addWidget(filters_frame)
 
-        stats_frame, stats_layout = self._section("3. СТАТИСТИКА ЛОКАЦІЇ")
+        stats_frame, stats_layout = self._section("СТАТИСТИКА ЛОКАЦІЇ")
         self.stat_values: dict[str, QLabel] = {}
         grid = QGridLayout()
         grid.setSpacing(8)
@@ -673,9 +689,9 @@ class MapsTab(QWidget):
             grid.addWidget(card, index // 2, index % 2)
             self.stat_values[key] = value_label
         stats_layout.addLayout(grid)
-        panel_layout.addWidget(stats_frame)
+        info_layout.addWidget(stats_frame)
 
-        details_frame, details_layout = self._section("4. ДЕТАЛІ ВИБРАНОГО ОБ'ЄКТА")
+        details_frame, details_layout = self._section("ДЕТАЛІ ВИБРАНОГО ОБ'ЄКТА")
         self.details_label = QLabel(_DETAILS_HINT)
         self.details_label.setObjectName("mapDetails")
         self.details_label.setWordWrap(True)
@@ -685,22 +701,25 @@ class MapsTab(QWidget):
         )
         details_layout.addWidget(self.details_label)
         self.details_label.setMinimumHeight(58)
+        info_layout.addWidget(details_frame)
 
-        # The details section stays pinned below the scroll area so marker
-        # info is always visible; sections 1-3 scroll if the window is short.
         self.side_panel = QWidget()
         sidebar_layout = QVBoxLayout(self.side_panel)
         sidebar_layout.setContentsMargins(10, 10, 10, 10)
         sidebar_layout.setSpacing(10)
-        panel_layout.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(panel)
-        panel.setMinimumWidth(420)
-        sidebar_layout.addWidget(scroll, 1)
-        sidebar_layout.addWidget(details_frame)
-        splitter.addWidget(self.side_panel)
+        self.info_scroll = QScrollArea()
+        self.info_scroll.setWidgetResizable(True)
+        self.info_scroll.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self.info_scroll.setWidget(info_panel)
+        # Vertical splitter between the maps list and the info scroll area.
+        self.sections_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.sections_splitter.addWidget(maps_frame)
+        self.sections_splitter.addWidget(self.info_scroll)
+        self.sections_splitter.setSizes([380, 380])
+        sidebar_layout.addWidget(self.sections_splitter, 1)
+        self.splitter.addWidget(self.side_panel)
 
         # ---- right side -----------------------------------------------------
         right = QWidget()
@@ -728,10 +747,44 @@ class MapsTab(QWidget):
         self.canvas.marker_hovered.connect(self._on_marker_hovered)
         self.canvas.marker_selected.connect(self._on_marker_selected)
         right_layout.addWidget(self.canvas, 1)
-        splitter.addWidget(right)
-        splitter.setSizes([470, 900])
-        splitter.setCollapsible(0, False)
-        root.addWidget(splitter, 1)
+        self.splitter.addWidget(right)
+        self.splitter.setSizes([470, 900])
+        root.addWidget(self.splitter, 1)
+
+        self._restore_splitter_sizes()
+        self.splitter.splitterMoved.connect(self._save_splitter_sizes)
+        self.sections_splitter.splitterMoved.connect(self._save_splitter_sizes)
+
+    # -- splitter positions (persisted in settings.json) ------------------------
+    def _restore_splitter_sizes(self) -> None:
+        if self.settings_path is None:
+            return
+        settings = AppSettings.load(self.settings_path)
+        for splitter, sizes in (
+            (self.splitter, settings.maps_splitter_sizes),
+            (self.sections_splitter, settings.maps_sections_splitter_sizes),
+        ):
+            if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
+                splitter.setSizes([int(v) for v in sizes])
+
+    def _save_splitter_sizes(self, *_args: object) -> None:
+        if self.settings_path is None:
+            return
+        try:
+            settings = AppSettings.load(self.settings_path)
+            outer = self.splitter.sizes()
+            if len(outer) == 2 and all(v > 0 for v in outer):
+                settings.maps_splitter_sizes = [int(v) for v in outer]
+            inner = self.sections_splitter.sizes()
+            if len(inner) == 2 and all(v > 0 for v in inner):
+                settings.maps_sections_splitter_sizes = [int(v) for v in inner]
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # splitter positions are a nicety; never break the UI over them
+
+    def closeEvent(self, event) -> None:
+        self._save_splitter_sizes()
+        super().closeEvent(event)
 
     # -- panel / view actions --------------------------------------------------
     def _toggle_panel(self) -> None:
