@@ -68,6 +68,17 @@ def _bool_dict(value: object, keys: tuple[str, ...]) -> dict[str, bool] | None:
     return result or None
 
 
+def _editor_view(value: object) -> dict[str, int]:
+    """Sanitize a single editor view: {scroll, cursor} ({} when absent)."""
+    if not isinstance(value, dict):
+        return {}
+    scroll = _int_or_none(value.get("scroll"), 0, 100_000_000)
+    cursor = _int_or_none(value.get("cursor"), 0, 100_000_000)
+    if scroll is None or cursor is None:
+        return {}
+    return {"scroll": scroll, "cursor": cursor}
+
+
 def _editor_view_dict(value: object) -> dict[str, dict[str, int]]:
     """Sanitize per-note editor views: {note_id: {scroll, cursor}}."""
     if not isinstance(value, dict):
@@ -124,14 +135,23 @@ class AppSettings:
     notes_storage: str | None = None
     notes_dir: str | None = None
     # Notes tab layout/state, kept per storage mode because DB ids and file
-    # ids live in different namespaces. Editor views map note id -> scroll/cursor.
+    # ids live in different namespaces. Editor tabs: the pinned "current"
+    # tab plus extra tabs opened per note; active_tab is None for the pinned
+    # tab, otherwise the note id of the active extra tab. Editor views map
+    # tab/note id -> scroll/cursor (current_view is for the pinned tab).
     notes_splitter_sizes: list[int] | None = None
     notes_db_expanded_ids: list[int] | None = None
     notes_db_selected_id: int | None = None
-    notes_db_editor_views: dict[str, dict[str, int]] = field(default_factory=dict)
+    notes_db_open_tabs: list[int] | None = None
+    notes_db_active_tab: int | None = None
+    notes_db_current_view: dict[str, int] = field(default_factory=dict)
+    notes_db_tab_views: dict[str, dict[str, int]] = field(default_factory=dict)
     notes_file_expanded_ids: list[str] | None = None
     notes_file_selected_id: str | None = None
-    notes_file_editor_views: dict[str, dict[str, int]] = field(default_factory=dict)
+    notes_file_open_tabs: list[str] | None = None
+    notes_file_active_tab: str | None = None
+    notes_file_current_view: dict[str, int] = field(default_factory=dict)
+    notes_file_tab_views: dict[str, dict[str, int]] = field(default_factory=dict)
     # Main window tab shown on startup (index into the tab widget).
     active_tab_index: int | None = None
     # Main window geometry on startup (normal, i.e. unmaximized, rectangle).
@@ -177,14 +197,22 @@ class AppSettings:
             notes_db_selected_id=_int_or_none(
                 data.get("notes_db_selected_id"), 1, 1000000000
             ),
-            notes_db_editor_views=_editor_view_dict(data.get("notes_db_editor_views")),
+            notes_db_open_tabs=_int_list_allowing_empty(data.get("notes_db_open_tabs")),
+            notes_db_active_tab=_int_or_none(
+                data.get("notes_db_active_tab"), 1, 1000000000
+            ),
+            notes_db_current_view=_editor_view(data.get("notes_db_current_view")),
+            notes_db_tab_views=_editor_view_dict(data.get("notes_db_tab_views")),
             notes_file_expanded_ids=_str_list_allowing_empty(
                 data.get("notes_file_expanded_ids")
             ),
             notes_file_selected_id=_str_or_none(data.get("notes_file_selected_id")),
-            notes_file_editor_views=_editor_view_dict(
-                data.get("notes_file_editor_views")
+            notes_file_open_tabs=_str_list_allowing_empty(
+                data.get("notes_file_open_tabs")
             ),
+            notes_file_active_tab=_str_or_none(data.get("notes_file_active_tab")),
+            notes_file_current_view=_editor_view(data.get("notes_file_current_view")),
+            notes_file_tab_views=_editor_view_dict(data.get("notes_file_tab_views")),
             # Upper bound is generous; MainWindow range-checks against its tabs.
             active_tab_index=_int_or_none(data.get("active_tab_index"), 0, 1000000),
             main_window_x=_int_or_none(data.get("main_window_x"), -100000, 100000),
@@ -227,10 +255,16 @@ class AppSettings:
             "notes_splitter_sizes": self.notes_splitter_sizes,
             "notes_db_expanded_ids": self.notes_db_expanded_ids,
             "notes_db_selected_id": self.notes_db_selected_id,
-            "notes_db_editor_views": self.notes_db_editor_views,
+            "notes_db_open_tabs": self.notes_db_open_tabs,
+            "notes_db_active_tab": self.notes_db_active_tab,
+            "notes_db_current_view": self.notes_db_current_view,
+            "notes_db_tab_views": self.notes_db_tab_views,
             "notes_file_expanded_ids": self.notes_file_expanded_ids,
             "notes_file_selected_id": self.notes_file_selected_id,
-            "notes_file_editor_views": self.notes_file_editor_views,
+            "notes_file_open_tabs": self.notes_file_open_tabs,
+            "notes_file_active_tab": self.notes_file_active_tab,
+            "notes_file_current_view": self.notes_file_current_view,
+            "notes_file_tab_views": self.notes_file_tab_views,
             "active_tab_index": self.active_tab_index,
             "main_window_x": self.main_window_x,
             "main_window_y": self.main_window_y,

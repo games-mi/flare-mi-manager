@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
 
         self.status = QStatusBar()
         self.setStatusBar(self.status)
+        self.notes_tab.message.connect(self.status.showMessage)
         self._update_status_from_meta()
         if self.db.get_meta("stack") is None and stack is not None:
             self.start_import()
