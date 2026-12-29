@@ -9,7 +9,7 @@ cd "$ROOT"
 
 UV=$(command -v uv || true)
 if [ -z "$UV" ]; then
-    UV="$ROOT/../opencode/uv-bin/uv"
+    UV="$HOME/.local/bin/uv"
 fi
 export PATH="$(dirname "$UV"):$PATH"
 
