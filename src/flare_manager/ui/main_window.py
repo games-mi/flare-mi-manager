@@ -249,6 +249,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
+        self.notes_tab.save_state()
         self._save_window_geometry()
         self.db.close()
         super().closeEvent(event)

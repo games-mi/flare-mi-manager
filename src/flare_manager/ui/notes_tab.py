@@ -12,7 +12,7 @@ import sqlite3
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -49,13 +49,27 @@ class NotesTab(QWidget):
         self.settings_path = Path(settings_path) if settings_path else None
         self._current_id: int | str | None = None
         self._mode = "db"
+        self._rebuilding = False
+        # Persisted UI state, per storage mode (see _save_state/_restore_settings).
+        self._restoring = False
+        self._expanded: dict[str, set] = {"db": set(), "file": set()}
+        self._editor_views: dict[str, dict] = {"db": {}, "file": {}}
+        self._selected_by_mode: dict[str, int | str | None] = {"db": None, "file": None}
+        self._pending_editor_view: tuple[int | str, dict[str, int]] | None = None
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(800)
+        self._save_timer.timeout.connect(self._save_state)
         self._build_ui()
         self._restore_settings()
+        self._restoring = True
         try:
-            self.refresh_tree()
+            self.refresh_tree(select_id=self._selected_by_mode[self._mode])
         except (OSError, ValueError) as exc:
             # A broken file store must not keep the whole window from opening.
             self._set_file_info(f"Помилка читання теки нотаток: {exc}")
+        finally:
+            self._restoring = False
 
     # -- settings -------------------------------------------------------------
 
@@ -67,10 +81,25 @@ class NotesTab(QWidget):
             self.dir_edit.setText(settings.notes_dir)
         if settings.notes_storage == "file":
             self._mode = "file"
-            self.storage_combo.setCurrentIndex(
-                self.storage_combo.findData("file")
-            )
+            self.storage_combo.blockSignals(True)
+            self.storage_combo.setCurrentIndex(self.storage_combo.findData("file"))
+            self.storage_combo.blockSignals(False)
         self._sync_storage_controls()
+        sizes = settings.notes_splitter_sizes
+        if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
+            self.splitter.setSizes([int(v) for v in sizes])
+        if settings.notes_db_expanded_ids is not None:
+            self._expanded["db"] = set(settings.notes_db_expanded_ids)
+        if settings.notes_file_expanded_ids is not None:
+            self._expanded["file"] = {i for i in settings.notes_file_expanded_ids if i}
+        self._selected_by_mode["db"] = settings.notes_db_selected_id
+        self._selected_by_mode["file"] = settings.notes_file_selected_id
+        for key, raw in settings.notes_db_editor_views.items():
+            if key.isdigit():
+                self._editor_views["db"][int(key)] = dict(raw)
+        self._editor_views["file"] = {
+            key: dict(raw) for key, raw in settings.notes_file_editor_views.items()
+        }
 
     def _persist_settings(self) -> None:
         if self.settings_path is None:
@@ -82,6 +111,90 @@ class NotesTab(QWidget):
             settings.save(self.settings_path)
         except OSError:
             pass  # settings are a nicety; never break the UI over them
+
+    # -- persisted UI state (tree expansion/selection, editor view, splitter) ----
+
+    def _schedule_save(self, *_args: object) -> None:
+        if not self._restoring:
+            self._save_timer.start()
+
+    def save_state(self) -> None:
+        """Flush pending state now (MainWindow calls this on close)."""
+        self._save_timer.stop()
+        self._save_state()
+
+    def _save_state(self) -> None:
+        if self.settings_path is None or self._restoring:
+            return
+        self._capture_editor_view()
+        self._selected_by_mode[self._mode] = self._current_id
+        try:
+            settings = AppSettings.load(self.settings_path)
+            settings.notes_storage = self._mode
+            settings.notes_dir = self.dir_edit.text().strip() or None
+            sizes = self.splitter.sizes()
+            if len(sizes) == 2 and all(v > 0 for v in sizes):
+                settings.notes_splitter_sizes = [int(v) for v in sizes]
+            settings.notes_db_expanded_ids = sorted(self._expanded["db"])
+            settings.notes_file_expanded_ids = sorted(self._expanded["file"])
+            settings.notes_db_selected_id = _db_id(self._selected_by_mode["db"])
+            settings.notes_file_selected_id = _file_id(self._selected_by_mode["file"])
+            settings.notes_db_editor_views = {
+                str(note_id): dict(view)
+                for note_id, view in sorted(self._editor_views["db"].items())
+            }
+            settings.notes_file_editor_views = {
+                note_id: dict(view)
+                for note_id, view in sorted(self._editor_views["file"].items())
+            }
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # persisted UI state is a nicety; never break the UI over it
+
+    def _capture_editor_view(self) -> None:
+        note_id = self._current_id
+        if note_id is None:
+            return
+        self._editor_views[self._mode][note_id] = {
+            "scroll": int(self.body_edit.verticalScrollBar().value()),
+            "cursor": int(self.body_edit.textCursor().position()),
+        }
+
+    def _apply_editor_view(self, note_id: int | str) -> None:
+        view = self._editor_views[self._mode].get(note_id)
+        self._pending_editor_view = (note_id, dict(view)) if view else None
+        self._apply_pending_editor_view()
+
+    def _apply_pending_editor_view(self) -> None:
+        pending = self._pending_editor_view
+        if pending is None or pending[0] != self._current_id:
+            return
+        _note_id, view = pending
+        cursor = self.body_edit.textCursor()
+        cursor.setPosition(max(0, min(view["cursor"], len(self.body_edit.toPlainText()))))
+        self.body_edit.setTextCursor(cursor)
+        scroll_bar = self.body_edit.verticalScrollBar()
+        scroll_bar.setValue(max(0, min(view["scroll"], scroll_bar.maximum())))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # Scroll range is only final once shown; re-apply, then drop the retry.
+        self._apply_pending_editor_view()
+        self._pending_editor_view = None
+
+    def _on_tree_expanded_changed(self, item: QTreeWidgetItem) -> None:
+        note_id = item.data(0, Qt.ItemDataRole.UserRole)
+        if isinstance(note_id, bool) or not (
+            isinstance(note_id, int) or (isinstance(note_id, str) and note_id)
+        ):
+            return
+        if item.isExpanded():
+            self._expanded[self._mode].add(note_id)
+        elif not self._rebuilding:
+            # tree.clear() during a rebuild may emit collapsed for the old
+            # items; only genuine user collapses shrink the persisted set.
+            self._expanded[self._mode].discard(note_id)
+        self._schedule_save()
 
     # -- UI construction --------------------------------------------------------
 
@@ -135,10 +248,14 @@ class NotesTab(QWidget):
         buttons.addStretch(1)
         root.addLayout(buttons)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.splitterMoved.connect(self._schedule_save)
+        splitter = self.splitter
         self.tree = QTreeWidget()
         self.tree.setHeaderLabel("Нотатки")
         self.tree.currentItemChanged.connect(self._on_selection_changed)
+        self.tree.itemExpanded.connect(self._on_tree_expanded_changed)
+        self.tree.itemCollapsed.connect(self._on_tree_expanded_changed)
         splitter.addWidget(self.tree)
 
         editor = QWidget()
@@ -150,6 +267,8 @@ class NotesTab(QWidget):
         editor_layout.addWidget(QLabel("Текст:"))
         self.body_edit = QPlainTextEdit()
         self.body_edit.textChanged.connect(self._save_current)
+        self.body_edit.verticalScrollBar().valueChanged.connect(self._schedule_save)
+        self.body_edit.cursorPositionChanged.connect(self._schedule_save)
         editor_layout.addWidget(self.body_edit, 1)
         self.link_label = QLabel("")
         editor_layout.addWidget(self.link_label)
@@ -220,7 +339,13 @@ class NotesTab(QWidget):
         by_parent: dict[int | str | None, list[_AnyNote]] = {}
         for note in all_notes:
             by_parent.setdefault(note.parent_id, []).append(note)
+        # Drop persisted state of notes that no longer exist (e.g. git delete).
+        self._expanded[self._mode].intersection_update(known_ids)
+        views = self._editor_views[self._mode]
+        for stale_id in [nid for nid in views if nid not in known_ids]:
+            del views[stale_id]
 
+        self._rebuilding = True
         self.tree.clear()
         placed: set[int | str] = set()
         found_select = False
@@ -250,11 +375,28 @@ class NotesTab(QWidget):
                 build(note.id, item)
 
         build(None, None)
+        self._restore_expansion()
         if self.tree.topLevelItemCount() and (select_id is None or not found_select):
             # Refresh after an external delete: don't leave a stale editor.
             self.tree.setCurrentItem(self.tree.topLevelItem(0))
         self._update_file_info(len(all_notes))
+        self._rebuilding = False
         return len(all_notes)
+
+    def _restore_expansion(self) -> None:
+        expanded = self._expanded[self._mode]
+        if not expanded:
+            return
+
+        def walk(item: QTreeWidgetItem) -> None:
+            note_id = item.data(0, Qt.ItemDataRole.UserRole)
+            if note_id in expanded:
+                item.setExpanded(True)
+            for index in range(item.childCount()):
+                walk(item.child(index))
+
+        for index in range(self.tree.topLevelItemCount()):
+            walk(self.tree.topLevelItem(index))
 
     def _selected_id(self) -> int | str | None:
         item = self.tree.currentItem()
@@ -266,19 +408,26 @@ class NotesTab(QWidget):
         return value if isinstance(value, int) or (isinstance(value, str) and value) else None
 
     def _on_selection_changed(self, current: QTreeWidgetItem | None, _previous=None) -> None:
+        # Remember the outgoing note's editor view before it gets replaced
+        # (this also fires with current=None while the tree is rebuilt).
+        self._capture_editor_view()
         if current is None:
             self._current_id = None
+            self._selected_by_mode[self._mode] = None
             self.title_edit.clear()
             self.body_edit.clear()
             self.link_label.setText("")
+            self._schedule_save()
             return
         note_id = current.data(0, Qt.ItemDataRole.UserRole)
         if isinstance(note_id, bool) or not (
             isinstance(note_id, int) or (isinstance(note_id, str) and note_id)
         ):
             self._current_id = None
+            self._selected_by_mode[self._mode] = None
             return
         self._current_id = note_id
+        self._selected_by_mode[self._mode] = note_id
         try:
             note = next(
                 (n for n in self._load_notes() if n.id == self._current_id), None
@@ -298,6 +447,8 @@ class NotesTab(QWidget):
         if note.linked_kind and note.linked_key:
             link = f"Пов'язано: {note.linked_kind} = {note.linked_key}"
         self.link_label.setText(link)
+        self._apply_editor_view(note.id)
+        self._schedule_save()
 
     def _save_current(self) -> None:
         if self._current_id is None:
@@ -398,14 +549,21 @@ class NotesTab(QWidget):
         new_mode = "file" if self.storage_combo.currentData() == "file" else "db"
         if new_mode == self._mode:
             return
+        self._save_state()  # flush the outgoing mode's state first
         self._mode = new_mode
         self._current_id = None
+        self._pending_editor_view = None
         self.title_edit.clear()
         self.body_edit.clear()
         self.link_label.setText("")
         self._sync_storage_controls()
         self._persist_settings()
-        self._reload_preserving_selection()
+        try:
+            self.refresh_tree(select_id=self._selected_by_mode[new_mode])
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(
+                self, "Нотатки", f"Не вдалося прочитати теку нотаток:\n{exc}"
+            )
 
     def _on_dir_edited(self) -> None:
         self._persist_settings()
@@ -439,3 +597,11 @@ def _file_parent(parent_id: int | str | None) -> str | None:
 
 def _db_parent(parent_id: int | str | None) -> int | None:
     return parent_id if isinstance(parent_id, int) and not isinstance(parent_id, bool) else None
+
+
+def _db_id(value: int | str | None) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _file_id(value: int | str | None) -> str | None:
+    return value if isinstance(value, str) and value else None
