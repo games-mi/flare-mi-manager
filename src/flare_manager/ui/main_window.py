@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtCore import QPoint
+from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QComboBox,
     QLabel,
@@ -40,9 +41,9 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("Flare MI Manager (read-only)")
-        self.resize(1320, 840)
         self.db_path = Path(db_path)
         self.settings_path = settings_path or default_settings_path(self.db_path)
+        self._restore_window_geometry()
         self.game_paths = game_paths
         self.stack = stack
         self.lang = "uk"
@@ -79,12 +80,62 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.quests_tab, "Квести")
         self.tabs.addTab(self.notes_tab, "Нотатки")
         self.setCentralWidget(self.tabs)
+        self._restore_active_tab()
+        self.tabs.currentChanged.connect(self._save_active_tab)
 
         self.status = QStatusBar()
         self.setStatusBar(self.status)
         self._update_status_from_meta()
         if self.db.get_meta("stack") is None and stack is not None:
             self.start_import()
+
+    # -- window geometry (persisted in settings.json) ---------------------------
+    def _restore_window_geometry(self) -> None:
+        settings = AppSettings.load(self.settings_path)
+        if settings.main_window_width and settings.main_window_height:
+            self.resize(settings.main_window_width, settings.main_window_height)
+        else:
+            self.resize(1320, 840)
+        if settings.main_window_x is not None and settings.main_window_y is not None:
+            point = QPoint(settings.main_window_x, settings.main_window_y)
+            # Skip a position on a since-disconnected monitor.
+            if any(
+                screen.availableGeometry().contains(point)
+                for screen in QGuiApplication.screens()
+            ):
+                self.move(point)
+        if settings.main_window_maximized:
+            self.showMaximized()
+
+    def _save_window_geometry(self) -> None:
+        try:
+            settings = AppSettings.load(self.settings_path)
+            # While maximized, persist the normal (unmaximized) rectangle;
+            # if the platform reports none, keep the previously saved one.
+            geometry = self.normalGeometry() if self.isMaximized() else self.geometry()
+            if geometry.width() > 0 and geometry.height() > 0:
+                settings.main_window_x = int(geometry.x())
+                settings.main_window_y = int(geometry.y())
+                settings.main_window_width = int(geometry.width())
+                settings.main_window_height = int(geometry.height())
+            settings.main_window_maximized = self.isMaximized()
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # window geometry is a nicety; never break the UI over it
+
+    # -- active tab (persisted in settings.json) --------------------------------
+    def _restore_active_tab(self) -> None:
+        index = AppSettings.load(self.settings_path).active_tab_index
+        if index is not None and 0 <= index < self.tabs.count():
+            self.tabs.setCurrentIndex(index)
+
+    def _save_active_tab(self, index: int) -> None:
+        try:
+            settings = AppSettings.load(self.settings_path)
+            settings.active_tab_index = int(index)
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # active tab is a nicety; never break the UI over it
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main")
@@ -198,5 +249,6 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
+        self._save_window_geometry()
         self.db.close()
         super().closeEvent(event)

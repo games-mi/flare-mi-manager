@@ -132,6 +132,7 @@ class MapCanvas(QWidget):
 
     marker_hovered = Signal(int)
     marker_selected = Signal(int)
+    view_changed = Signal()  # zoom (wheel) or pan (drag) changed scale/offset
 
     def __init__(self) -> None:
         super().__init__()
@@ -272,6 +273,7 @@ class MapCanvas(QWidget):
         )
         self._auto_fit = False
         self.update()
+        self.view_changed.emit()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -314,6 +316,8 @@ class MapCanvas(QWidget):
         self._drag_start = None
         self._moved = False
         self.setCursor(Qt.CursorShape.ArrowCursor)
+        if was_drag:
+            self.view_changed.emit()
         if not was_drag:
             self.selected_index = self._marker_at(QPointF(event.position()))
             self.marker_selected.emit(self.selected_index)
@@ -494,6 +498,11 @@ class MapsTab(QWidget):
         self._current_info: MapInfo | None = None
         self._current_rel: str | None = None
         self._current_en: str = ""
+        # Persisted-control state (settings.json); filled by _restore_state().
+        self._restoring = False
+        self._sort_column: int | None = None
+        self._sort_order: int | None = None  # 0 = ascending, 1 = descending
+        self._map_views: dict[str, dict[str, float]] = {}
         self._build_ui()
         self.setStyleSheet(_STYLESHEET)
         self.refresh_list()
@@ -576,6 +585,7 @@ class MapsTab(QWidget):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Пошук: назва EN / UA або файл…")
         self.search_edit.textChanged.connect(self._apply_search)
+        self.search_edit.textChanged.connect(self._save_state)
         maps_layout.addWidget(self.search_edit)
 
         self.map_table = QTableWidget(0, 3)
@@ -596,6 +606,9 @@ class MapsTab(QWidget):
         self.map_table.setColumnWidth(2, 145)
         self.map_table.setMinimumHeight(180)
         self.map_table.itemSelectionChanged.connect(self._load_selected)
+        header = self.map_table.horizontalHeader()
+        header.sectionResized.connect(self._on_column_resized)
+        header.sortIndicatorChanged.connect(self._on_sort_changed)
         maps_layout.addWidget(self.map_table, 1)
 
         self.count_label = QLabel("")
@@ -746,30 +759,90 @@ class MapsTab(QWidget):
         self.canvas = MapCanvas()
         self.canvas.marker_hovered.connect(self._on_marker_hovered)
         self.canvas.marker_selected.connect(self._on_marker_selected)
+        self.canvas.view_changed.connect(self._save_state)
         right_layout.addWidget(self.canvas, 1)
         self.splitter.addWidget(right)
         self.splitter.setSizes([470, 900])
         root.addWidget(self.splitter, 1)
 
-        self._restore_splitter_sizes()
-        self.splitter.splitterMoved.connect(self._save_splitter_sizes)
-        self.sections_splitter.splitterMoved.connect(self._save_splitter_sizes)
+        self._restore_state()
+        self.splitter.splitterMoved.connect(self._save_state)
+        self.sections_splitter.splitterMoved.connect(self._save_state)
 
-    # -- splitter positions (persisted in settings.json) ------------------------
-    def _restore_splitter_sizes(self) -> None:
+    # -- persisted control state (settings.json) --------------------------------
+    # Covers the map list (search, selection, sort, file-column width), the
+    # object filters, the side panel, splitters and the canvas view
+    # (angle globally; scale/offset per map in _map_views).
+    def _filter_checks(self) -> dict[str, QCheckBox]:
+        return {
+            "collision": self.show_collision_check,
+            "enemies": self.show_enemies_check,
+            "zones": self.show_zones_check,
+            "loot": self.show_loot_check,
+            "transitions": self.show_transitions_check,
+            "npcs": self.show_npcs_check,
+            "events": self.show_events_check,
+        }
+
+    def _restore_state(self) -> None:
         if self.settings_path is None:
             return
         settings = AppSettings.load(self.settings_path)
-        for splitter, sizes in (
-            (self.splitter, settings.maps_splitter_sizes),
-            (self.sections_splitter, settings.maps_sections_splitter_sizes),
-        ):
-            if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
-                splitter.setSizes([int(v) for v in sizes])
+        self._restoring = True
+        try:
+            for splitter, sizes in (
+                (self.splitter, settings.maps_splitter_sizes),
+                (self.sections_splitter, settings.maps_sections_splitter_sizes),
+            ):
+                if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
+                    splitter.setSizes([int(v) for v in sizes])
+            if settings.maps_file_column_width:
+                self.map_table.setColumnWidth(2, settings.maps_file_column_width)
+            self._sort_column = settings.maps_sort_column
+            self._sort_order = settings.maps_sort_order
+            if settings.maps_search_text:
+                # Table is still empty; refresh_list() re-applies the search.
+                self.search_edit.setText(settings.maps_search_text)
+            if settings.maps_filters:
+                for key, checked in settings.maps_filters.items():
+                    check = self._filter_checks().get(key)
+                    if check is not None:
+                        check.setChecked(checked)
+            if settings.maps_angle is not None:
+                self.canvas.angle = float(settings.maps_angle)
+                self._update_angle_ui()
+            if settings.maps_panel_visible is not None:
+                self.side_panel.setVisible(settings.maps_panel_visible)
+                self.collapse_button.setText(
+                    "◀ Згорнути панель"
+                    if settings.maps_panel_visible
+                    else "▶ Показати панель"
+                )
+            self._map_views = {
+                rel: dict(view) for rel, view in settings.maps_views.items()
+            }
+            if settings.maps_selected_rel:
+                # refresh_list() picks the row matching _current_rel.
+                self._current_rel = settings.maps_selected_rel
+        finally:
+            self._restoring = False
 
-    def _save_splitter_sizes(self, *_args: object) -> None:
-        if self.settings_path is None:
+    def _capture_current_view(self) -> None:
+        """Remember the canvas view of the shown map (once user zoomed/panned)."""
+        rel = self._current_rel
+        if not rel or not self.canvas.width_tiles or self.canvas._auto_fit:
             return
+        self._map_views[rel] = {
+            "scale": float(self.canvas.scale),
+            "offset_x": float(self.canvas.offset.x()),
+            "offset_y": float(self.canvas.offset.y()),
+            "angle": float(self.canvas.angle),
+        }
+
+    def _save_state(self, *_args: object) -> None:
+        if self.settings_path is None or self._restoring:
+            return
+        self._capture_current_view()
         try:
             settings = AppSettings.load(self.settings_path)
             outer = self.splitter.sizes()
@@ -778,29 +851,58 @@ class MapsTab(QWidget):
             inner = self.sections_splitter.sizes()
             if len(inner) == 2 and all(v > 0 for v in inner):
                 settings.maps_sections_splitter_sizes = [int(v) for v in inner]
+            settings.maps_search_text = self.search_edit.text() or None
+            settings.maps_selected_rel = self._current_rel or self._selected_rel()
+            settings.maps_sort_column = self._sort_column
+            settings.maps_sort_order = self._sort_order
+            settings.maps_file_column_width = self.map_table.columnWidth(2) or None
+            settings.maps_filters = {
+                key: check.isChecked() for key, check in self._filter_checks().items()
+            }
+            settings.maps_angle = float(self.canvas.angle)
+            settings.maps_panel_visible = not self.side_panel.isHidden()
+            settings.maps_views = {
+                rel: dict(view) for rel, view in self._map_views.items()
+            }
             settings.save(self.settings_path)
         except OSError:
-            pass  # splitter positions are a nicety; never break the UI over them
+            pass  # persisted UI state is a nicety; never break the UI over it
+
+    def _on_column_resized(self, logical_index: int, *_args: object) -> None:
+        if logical_index == 2:
+            self._save_state()
+
+    def _on_sort_changed(self, logical_index: int, order) -> None:
+        self._sort_column = int(logical_index)
+        self._sort_order = 0 if order == Qt.SortOrder.AscendingOrder else 1
+        self._save_state()
 
     def closeEvent(self, event) -> None:
-        self._save_splitter_sizes()
+        self._save_state()
         super().closeEvent(event)
 
     # -- panel / view actions --------------------------------------------------
     def _toggle_panel(self) -> None:
-        hidden = not self.side_panel.isVisible()
-        self.side_panel.setVisible(hidden)
-        self.collapse_button.setText("◀ Згорнути панель" if hidden else "▶ Показати панель")
+        visible = self.side_panel.isHidden()
+        self.side_panel.setVisible(visible)
+        self.collapse_button.setText("◀ Згорнути панель" if visible else "▶ Показати панель")
         QTimer.singleShot(0, self.canvas.recenter)
+        self._save_state()
 
     def _toggle_angle(self) -> None:
         self.canvas.set_angle(0.0 if self.canvas.angle else 45.0)
         self._update_angle_ui()
         self._update_title()
+        self._save_state()
 
     def _center_current(self) -> None:
         self.canvas.center_map(fit=True)
         self.canvas.update()
+        # Explicit centering returns the map to auto-fit: forget its saved view.
+        self.canvas._auto_fit = True
+        if self._current_rel:
+            self._map_views.pop(self._current_rel, None)
+        self._save_state()
 
     def _save_png(self) -> None:
         stem = Path(self._current_rel).stem if self._current_rel else "map"
@@ -818,13 +920,16 @@ class MapsTab(QWidget):
     def _on_collision_toggled(self, checked: bool) -> None:
         self.canvas.show_collision = checked
         self.canvas.update()
+        self._save_state()
 
     def _on_zones_toggled(self, checked: bool) -> None:
         self.canvas.show_zones = checked
         self.canvas.update()
+        self._save_state()
 
     def _on_marker_filter_toggled(self, _checked: bool = False) -> None:
         self._refresh_markers()
+        self._save_state()
 
     def _update_angle_ui(self) -> None:
         if self.canvas.angle:
@@ -867,6 +972,10 @@ class MapsTab(QWidget):
                 self.map_table.setItem(index, col, cell)
         self.map_table.setSortingEnabled(True)
         self._apply_search()
+        if self._sort_column is not None and self._sort_order is not None:
+            self.map_table.sortByColumn(
+                self._sort_column, Qt.SortOrder(self._sort_order)
+            )
         # Restore the previously selected map (or select the first visible row).
         target = -1
         for index in range(self.map_table.rowCount()):
@@ -913,6 +1022,7 @@ class MapsTab(QWidget):
         self.stat_values["transitions"].setText(str(transitions))
 
     def _load_selected(self) -> None:
+        self._capture_current_view()  # view of the map being left, if any
         rel = self._selected_rel()
         self._current_rel = rel
         self._current_info = None
@@ -959,6 +1069,16 @@ class MapsTab(QWidget):
             info.width,
             info.height,
         )
+        # Restore this map's saved zoom/pan/angle instead of the auto-fit.
+        view = self._map_views.get(rel)
+        if view is not None:
+            self.canvas.angle = float(view["angle"])
+            self.canvas.scale = max(0.25, min(40.0, float(view["scale"])))
+            self.canvas.offset = QPointF(view["offset_x"], view["offset_y"])
+            self.canvas._auto_fit = False
+            self._update_angle_ui()
+            self._update_title()
+            self.canvas.update()
         size = f"{info.width} × {info.height}" if info.width and info.height else "—"
         self._set_stats(
             size,
@@ -972,6 +1092,7 @@ class MapsTab(QWidget):
         )
         self._refresh_markers()
         self.details_label.setText(_DETAILS_HINT)
+        self._save_state()
 
     def _refresh_markers(self) -> None:
         info = self._current_info
