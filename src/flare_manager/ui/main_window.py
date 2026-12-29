@@ -72,7 +72,7 @@ class MainWindow(QMainWindow):
             self.conn, saves_dir, stack=stack, lang=self.lang, icon_provider=icon_provider
         )
         self.quests_tab = QuestsTab(self.conn, saves_dir, lang=self.lang)
-        self.notes_tab = NotesTab(self.conn)
+        self.notes_tab = NotesTab(self.conn, settings_path=self.settings_path)
         self.tabs.addTab(self.items_tab, "Предмети")
         self.tabs.addTab(self.locations_tab, "Локації")
         self.tabs.addTab(self.maps_tab, "Мапи")

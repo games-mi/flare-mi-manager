@@ -20,6 +20,10 @@ def _str_or_none(value: object) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def _notes_storage_or_none(value: object) -> str | None:
+    return value if value in ("db", "file") else None
+
+
 def _int_or_none(value: object, lo: int, hi: int) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi:
         return int(value)
@@ -85,6 +89,10 @@ class AppSettings:
     mods_dir: str | None = None
     user_data_dir: str | None = None
     user_config_dir: str | None = None
+    # Notes tab storage: "db" (catalog SQLite, default) or "file" (.md files
+    # in notes_dir, for syncing via git); notes_dir is only used in file mode.
+    notes_storage: str | None = None
+    notes_dir: str | None = None
     # Main window tab shown on startup (index into the tab widget).
     active_tab_index: int | None = None
     # Main window geometry on startup (normal, i.e. unmaximized, rectangle).
@@ -121,6 +129,8 @@ class AppSettings:
             mods_dir=data.get("mods_dir") or None,
             user_data_dir=data.get("user_data_dir") or None,
             user_config_dir=data.get("user_config_dir") or None,
+            notes_storage=_notes_storage_or_none(data.get("notes_storage")),
+            notes_dir=_str_or_none(data.get("notes_dir")),
             # Upper bound is generous; MainWindow range-checks against its tabs.
             active_tab_index=_int_or_none(data.get("active_tab_index"), 0, 1000000),
             main_window_x=_int_or_none(data.get("main_window_x"), -100000, 100000),
@@ -158,6 +168,8 @@ class AppSettings:
             "mods_dir": self.mods_dir,
             "user_data_dir": self.user_data_dir,
             "user_config_dir": self.user_config_dir,
+            "notes_storage": self.notes_storage,
+            "notes_dir": self.notes_dir,
             "active_tab_index": self.active_tab_index,
             "main_window_x": self.main_window_x,
             "main_window_y": self.main_window_y,
