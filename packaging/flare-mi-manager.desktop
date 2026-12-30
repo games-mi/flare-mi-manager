@@ -6,5 +6,7 @@ Comment=Read-only manager and catalog browser for the Flare RPG
 Comment[uk]=Читальний менеджер і каталог для гри Flare RPG
 Exec=flare-mi-manager gui
 Icon=flare-mi-manager
+StartupNotify=true
+StartupWMClass=flare-mi-manager
 Terminal=false
 Categories=Game;Utility;

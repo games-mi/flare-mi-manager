@@ -1,24 +1,23 @@
-"""Main window: toolbar (language, import) + tabbed catalog views."""
+"""Main window: menu bar (File/Edit/Settings/Help) + tabbed catalog views."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from PySide6.QtCore import QPoint
-from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
-    QComboBox,
-    QLabel,
     QMainWindow,
     QStatusBar,
     QTabWidget,
-    QToolBar,
 )
 
 from flare_manager.core.icons import IconAtlas
 from flare_manager.core.paths import GamePaths
 from flare_manager.storage.database import CatalogDatabase
 from flare_manager.storage.settings import AppSettings, default_settings_path
+from flare_manager.ui.about_dialog import AboutDialog
+from flare_manager.ui.app_icon import app_icon
 from flare_manager.ui.enemies_tab import EnemiesTab
 from flare_manager.ui.global_search import GlobalSearchDialog
 from flare_manager.ui.heroes_tab import HeroesTab
@@ -42,12 +41,14 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle("Flare MI Manager (read-only)")
+        self.setWindowIcon(app_icon())
         self.db_path = Path(db_path)
         self.settings_path = settings_path or default_settings_path(self.db_path)
         self._restore_window_geometry()
         self.game_paths = game_paths
         self.stack = stack
-        self.lang = "uk"
+        saved_lang = AppSettings.load(self.settings_path).ui_language
+        self.lang = saved_lang or "uk"
         self.worker: ImportWorker | None = None
 
         self.db = CatalogDatabase(self.db_path)
@@ -61,7 +62,7 @@ class MainWindow(QMainWindow):
                 icon_provider = None
         self.icon_provider = icon_provider
 
-        self._build_toolbar()
+        self._build_menu_bar()
         self.tabs = QTabWidget()
         saves_dir = game_paths.saves_dir if game_paths else None
         self.items_tab = ItemsTab(
@@ -147,40 +148,70 @@ class MainWindow(QMainWindow):
         except OSError:
             pass  # active tab is a nicety; never break the UI over it
 
-    def _build_toolbar(self) -> None:
-        toolbar = QToolBar("Main")
-        self.addToolBar(toolbar)
+    def _build_menu_bar(self) -> None:
+        menubar = self.menuBar()
 
-        self.lang_combo = QComboBox()
-        self.lang_combo.addItem("Українська", "uk")
-        self.lang_combo.addItem("English", "en")
-        self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
-        toolbar.addWidget(QLabel("Мова назв: "))
-        toolbar.addWidget(self.lang_combo)
+        file_menu = menubar.addMenu("Файл")
+        self.import_action = QAction("Імпортувати дані гри", self)
+        self.import_action.triggered.connect(self.start_import)
+        file_menu.addAction(self.import_action)
+        file_menu.addSeparator()
+        self.exit_action = QAction("Вихід", self)
+        # StandardKey.Quit has no default binding on Linux, so spell it out.
+        self.exit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        self.exit_action.triggered.connect(self.close)
+        file_menu.addAction(self.exit_action)
 
-        import_action = QAction("Імпортувати дані гри", self)
-        import_action.triggered.connect(self.start_import)
-        toolbar.addAction(import_action)
+        edit_menu = menubar.addMenu("Правка")
+        self.search_action = QAction("Пошук…", self)
+        self.search_action.setShortcut(QKeySequence("Ctrl+K"))
+        self.search_action.triggered.connect(self.open_global_search)
+        edit_menu.addAction(self.search_action)
 
-        search_action = QAction("Пошук… (Ctrl+K)", self)
-        search_action.setShortcut(QKeySequence("Ctrl+K"))
-        search_action.triggered.connect(self.open_global_search)
-        toolbar.addAction(search_action)
+        settings_menu = menubar.addMenu("Налаштування")
+        lang_menu = settings_menu.addMenu("Мова назв")
+        self._lang_group = QActionGroup(self)
+        self.lang_actions: dict[str, QAction] = {}
+        for text, code in (("Українська", "uk"), ("English", "en")):
+            lang_action = QAction(text, self)
+            lang_action.setCheckable(True)
+            lang_action.setChecked(code == self.lang)
+            lang_action.setData(code)
+            lang_action.triggered.connect(self._on_lang_changed)
+            self._lang_group.addAction(lang_action)
+            lang_menu.addAction(lang_action)
+            self.lang_actions[code] = lang_action
+        settings_menu.addSeparator()
+        self.settings_action = QAction("Налаштування шляхів…", self)
+        self.settings_action.triggered.connect(self.open_settings)
+        settings_menu.addAction(self.settings_action)
 
-        settings_action = QAction("Налаштування шляхів…", self)
-        settings_action.triggered.connect(self.open_settings)
-        toolbar.addAction(settings_action)
-
-        self.import_action = import_action
+        help_menu = menubar.addMenu("Допомога")
+        self.about_action = QAction("Про програму", self)
+        self.about_action.triggered.connect(self.open_about)
+        help_menu.addAction(self.about_action)
 
     def _on_lang_changed(self) -> None:
-        self.lang = self.lang_combo.currentData() or "uk"
+        action = self._lang_group.checkedAction()
+        if action is None:
+            return
+        self.lang = action.data() or "uk"
         self.items_tab.set_lang(self.lang)
         self.locations_tab.set_lang(self.lang)
         self.maps_tab.set_lang(self.lang)
         self.heroes_tab.set_lang(self.lang)
         self.enemies_tab.set_lang(self.lang)
         self.quests_tab.set_lang(self.lang)
+        try:
+            settings = AppSettings.load(self.settings_path)
+            settings.ui_language = self.lang
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # language persistence is a nicety; never break the UI over it
+
+    def open_about(self) -> None:
+        dialog = AboutDialog(self, stack_name=self.db.get_meta("stack"))
+        dialog.exec()
 
     def _open_enemy_map(self, map_rel: str) -> None:
         self.tabs.setCurrentWidget(self.maps_tab)

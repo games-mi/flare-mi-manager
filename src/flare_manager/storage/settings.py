@@ -129,6 +129,8 @@ def _view_dict(value: object) -> dict[str, dict[str, float]]:
 ITEMS_QUEST_MODES = ("all", "quest", "nonquest")
 ITEMS_SORT_KEYS = ("name", "level", "price", "id")
 
+UI_LANGUAGES = ("uk", "en")
+
 ENEMIES_BOSS_MODES = ("all", "boss", "nonboss")
 ENEMIES_DEFEATED_MODES = ("all", "defeated", "alive")
 ENEMIES_SORT_KEYS = ("name", "level", "xp", "hp")
@@ -177,6 +179,8 @@ class AppSettings:
     notes_file_tab_views: dict[str, dict[str, int]] = field(default_factory=dict)
     # Main window tab shown on startup (index into the tab widget).
     active_tab_index: int | None = None
+    # Language of in-game names shown in the UI ("uk" default, or "en").
+    ui_language: str | None = None
     # Main window geometry on startup (normal, i.e. unmaximized, rectangle).
     main_window_x: int | None = None
     main_window_y: int | None = None
@@ -269,6 +273,7 @@ class AppSettings:
             notes_file_tab_views=_editor_view_dict(data.get("notes_file_tab_views")),
             # Upper bound is generous; MainWindow range-checks against its tabs.
             active_tab_index=_int_or_none(data.get("active_tab_index"), 0, 1000000),
+            ui_language=_choice_or_none(data.get("ui_language"), UI_LANGUAGES),
             main_window_x=_int_or_none(data.get("main_window_x"), -100000, 100000),
             main_window_y=_int_or_none(data.get("main_window_y"), -100000, 100000),
             main_window_width=_int_or_none(
@@ -357,6 +362,7 @@ class AppSettings:
             "notes_file_current_view": self.notes_file_current_view,
             "notes_file_tab_views": self.notes_file_tab_views,
             "active_tab_index": self.active_tab_index,
+            "ui_language": self.ui_language,
             "main_window_x": self.main_window_x,
             "main_window_y": self.main_window_y,
             "main_window_width": self.main_window_width,
