@@ -126,6 +126,62 @@ def _view_dict(value: object) -> dict[str, dict[str, float]]:
     return result
 
 
+LOCATIONS_LAYOUT_VERSION = 1
+
+
+def _layout_positions_dict(value: object) -> dict[str, tuple[float, float]]:
+    """Sanitize Locations graph offsets: {rel_path: [dx, dy]}."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, tuple[float, float]] = {}
+    for rel, entry in value.items():
+        if not isinstance(rel, str) or not rel:
+            continue
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            continue
+        dx = _float_or_none(entry[0])
+        dy = _float_or_none(entry[1])
+        if dx is None or dy is None or abs(dx) > 1_000_000 or abs(dy) > 1_000_000:
+            continue
+        result[rel] = (round(dx, 1), round(dy, 1))
+    return result
+
+
+def load_locations_layout(path: Path) -> dict[str, tuple[float, float]]:
+    """Read portable Locations offsets ({rel_path: (dx, dy)}); {} if absent/bad."""
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != LOCATIONS_LAYOUT_VERSION:
+        return {}
+    return _layout_positions_dict(data.get("positions"))
+
+
+def save_locations_layout(
+    path: Path, positions: dict[str, tuple[float, float]]
+) -> None:
+    """Atomically write Locations offsets as portable JSON (sorted keys)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": LOCATIONS_LAYOUT_VERSION,
+        "positions": {
+            rel: [round(dx, 1), round(dy, 1)]
+            for rel, (dx, dy) in sorted(positions.items())
+        },
+    }
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    tmp_path.replace(path)
+
+
 ITEMS_QUEST_MODES = ("all", "quest", "nonquest")
 ITEMS_SORT_KEYS = ("name", "level", "price", "id")
 
@@ -411,3 +467,9 @@ class AppSettings:
 
 def default_settings_path(db_path: Path) -> Path:
     return Path(db_path).parent / "settings.json"
+
+
+def default_layout_path(db_path: Path) -> Path:
+    """Portable Locations graph layout, kept apart from settings.json
+    (which also holds machine-specific game paths)."""
+    return Path(db_path).parent / "locations_layout.json"

@@ -1,7 +1,9 @@
 """Locations tab: schematic graph of maps + detail pane + location map.
 
 Nodes are maps, arrows are ``intermap`` events. Layout is BFS-layered from
-Hyperspace by default; user-dragged positions persist in ``map_layout``.
+Hyperspace by default; user-dragged positions persist as offsets from that
+auto layout in the portable ``locations_layout.json`` (migrated once from
+the former ``map_layout`` DB table on first run).
 Heroes currently on a map come from live save reading. The right-hand pane
 splits (vertical splitter) into the textual detail on top and the selected
 location's schematic map below, rendered like the Maps tab canvas.
@@ -17,6 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import (
+    QFileDialog,
     QGraphicsItem,
     QGraphicsRectItem,
     QGraphicsScene,
@@ -24,6 +27,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -36,6 +40,11 @@ from flare_manager.core.flare_format import parse_file
 from flare_manager.core.mod_stack import ModStack
 from flare_manager.core.save_reader import find_heroes
 from flare_manager.storage import queries
+from flare_manager.storage.settings import (
+    LOCATIONS_LAYOUT_VERSION,
+    load_locations_layout,
+    save_locations_layout,
+)
 from flare_manager.ui.maps_tab import MapCanvas, _layer_grid, build_map_markers
 
 # Node width fits the longest lines below; NODE_H is only the minimum
@@ -87,6 +96,7 @@ class MapNode(QGraphicsRectItem):
     ) -> None:
         self.rel_path = rel_path
         self.on_move = on_move
+        self._press_pos = None
         self.title_en = title
         self.title_uk = title_uk or ""
         self.monster_level_text = monster_level_text
@@ -171,9 +181,19 @@ class MapNode(QGraphicsRectItem):
             shown.append(f"+{len(items) - _MAX_SECTION_LINES} ще")
         return shown
 
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        self._press_pos = self.pos()
+
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
         pos = self.pos()
+        press_pos = getattr(self, "_press_pos", None)
+        self._press_pos = None
+        # A plain click must not freeze the auto-layout position as a saved
+        # offset; only an actual drag counts as user placement.
+        if press_pos is not None and abs(pos.x() - press_pos.x()) + abs(pos.y() - press_pos.y()) <= 2:
+            return
         self.on_move(self.rel_path, pos.x(), pos.y())
 
 
@@ -184,12 +204,21 @@ class LocationsTab(QWidget):
         saves_dir: Path | None,
         lang: str = "uk",
         stack: ModStack | None = None,
+        layout_path: Path | None = None,
     ) -> None:
         super().__init__()
         self.conn = conn
         self.saves_dir = saves_dir
         self.lang = lang
         self.stack = stack
+        # Portable layout file (offsets from the auto layout). None means
+        # in-memory only — used by direct constructions without a data dir.
+        self.layout_path = Path(layout_path) if layout_path is not None else None
+        self._node_offsets: dict[str, tuple[float, float]] = (
+            load_locations_layout(self.layout_path) if self.layout_path else {}
+        )
+        self._layout_migrated = False
+        self._auto_positions: dict[str, tuple[float, float]] = {}
         self._current_map_rel: str | None = None
         self.heroes_by_map: dict[str, list[str]] = {}
         self._build_ui()
@@ -206,6 +235,18 @@ class LocationsTab(QWidget):
         refresh_button = QPushButton("Оновити героїв із сейвів")
         refresh_button.clicked.connect(self.refresh_heroes)
         toolbar.addWidget(refresh_button)
+        export_button = QPushButton("Експорт розкладки…")
+        export_button.setToolTip("Зберегти розташування прямокутників у JSON-файл")
+        export_button.clicked.connect(self.export_layout)
+        toolbar.addWidget(export_button)
+        import_button = QPushButton("Імпорт розкладки…")
+        import_button.setToolTip("Завантажити розташування прямокутників із JSON-файлу")
+        import_button.clicked.connect(self.import_layout)
+        toolbar.addWidget(import_button)
+        reset_button = QPushButton("Скинути розкладку")
+        reset_button.setToolTip("Повернути всі прямокутники до автоматичної розкладки")
+        reset_button.clicked.connect(self.reset_layout)
+        toolbar.addWidget(reset_button)
         toolbar.addStretch(1)
         root.addLayout(toolbar)
 
@@ -285,8 +326,8 @@ class LocationsTab(QWidget):
             for rel in sorted(rels):
                 positions[rel] = (layer_depth * (NODE_W + 90), y_cursor)
                 y_cursor += heights.get(rel, NODE_H) + 36
-        saved = queries.map_layouts(self.conn)
-        positions.update({rel: saved[rel] for rel in saved if rel in positions})
+        # Pure auto layout; saved offsets are applied by rebuild_graph so
+        # they stay relative to this anchor when node sizes change.
         return positions
 
     def rebuild_graph(self) -> None:
@@ -315,7 +356,7 @@ class LocationsTab(QWidget):
                 rel,
                 title_en,
                 ", ".join(hero_names),
-                self._save_layout,
+                self._on_node_moved,
                 title_uk=title_uk or None,
                 monster_level_text=level_text,
                 has_portal=bool(summary.get("has_hyperspace_portal")),
@@ -326,7 +367,15 @@ class LocationsTab(QWidget):
             self.nodes[rel] = node
 
         heights = {rel: node.rect().height() for rel, node in self.nodes.items()}
-        positions = self._layout_positions(maps, edges, heights)
+        self._auto_positions = self._layout_positions(maps, edges, heights)
+        self._migrate_legacy_layout()
+        positions = {
+            rel: (
+                auto_x + self._node_offsets.get(rel, (0.0, 0.0))[0],
+                auto_y + self._node_offsets.get(rel, (0.0, 0.0))[1],
+            )
+            for rel, (auto_x, auto_y) in self._auto_positions.items()
+        }
         for rel, node in self.nodes.items():
             x, y = positions.get(rel, (0, 0))
             node.setPos(x, y)
@@ -359,13 +408,93 @@ class LocationsTab(QWidget):
             self.view.centerOn(self.nodes[ROOT_MAP])
         self._select(ROOT_MAP if ROOT_MAP in self.nodes else (maps[0]["rel_path"] if maps else ""))
 
-    def _save_layout(self, rel_path: str, x: float, y: float) -> None:
-        self.conn.execute(
-            "INSERT INTO map_layout(map_rel, x, y) VALUES (?, ?, ?)"
-            " ON CONFLICT(map_rel) DO UPDATE SET x = excluded.x, y = excluded.y",
-            (rel_path, x, y),
-        )
+    # -- layout persistence (portable JSON file) ---------------------------
+    # Offsets are stored relative to the auto (BFS) positions, so a layout
+    # hand-tuned on one machine keeps its arrangement when node sizes or
+    # the map set change on another.
+    def _save_offsets(self) -> None:
+        if self.layout_path is None:
+            return
+        try:
+            save_locations_layout(self.layout_path, self._node_offsets)
+        except OSError:
+            pass  # layout persistence is a nicety; never break the UI over it
+
+    def _migrate_legacy_layout(self) -> None:
+        """One-time conversion of absolute ``map_layout`` rows to offsets."""
+        if self._layout_migrated:
+            return
+        self._layout_migrated = True
+        if self.layout_path is None or self.layout_path.is_file():
+            return
+        saved = queries.map_layouts(self.conn)
+        if not saved:
+            return
+        self._node_offsets = {
+            rel: (x - self._auto_positions[rel][0], y - self._auto_positions[rel][1])
+            for rel, (x, y) in saved.items()
+            if rel in self._auto_positions
+        }
+        self._save_offsets()
+        # Clear the legacy table so deleting the JSON later means "reset",
+        # not a resurrection of pre-migration positions.
+        self.conn.execute("DELETE FROM map_layout")
         self.conn.commit()
+
+    def _on_node_moved(self, rel_path: str, x: float, y: float) -> None:
+        auto = self._auto_positions.get(rel_path)
+        if auto is None:
+            return
+        dx, dy = x - auto[0], y - auto[1]
+        if abs(dx) < 0.05 and abs(dy) < 0.05:
+            self._node_offsets.pop(rel_path, None)
+        else:
+            self._node_offsets[rel_path] = (dx, dy)
+        self._save_offsets()
+
+    def export_layout(self) -> None:
+        default = str(self.layout_path or Path("locations_layout.json"))
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Експорт розкладки локацій", default, "JSON (*.json)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            save_locations_layout(Path(path), self._node_offsets)
+        except OSError:
+            QMessageBox.warning(self, "Помилка", f"Не вдалося зберегти файл: {path}")
+
+    def import_layout(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Імпорт розкладки локацій", "", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            QMessageBox.warning(self, "Помилка", f"Не вдалося прочитати файл: {path}")
+            return
+        if not isinstance(data, dict) or data.get("version") != LOCATIONS_LAYOUT_VERSION:
+            QMessageBox.warning(self, "Помилка", "Файл не є розкладкою локацій flare-mi-manager.")
+            return
+        self._node_offsets = load_locations_layout(Path(path))
+        self._save_offsets()
+        self.rebuild_graph()
+
+    def reset_layout(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "Скинути розкладку",
+            "Повернути всі прямокутники до автоматичної розкладки?",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self._node_offsets = {}
+        self._save_offsets()
+        self.rebuild_graph()
 
     def _on_selection_changed(self) -> None:
         try:
