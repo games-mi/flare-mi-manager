@@ -129,6 +129,10 @@ def _view_dict(value: object) -> dict[str, dict[str, float]]:
 ITEMS_QUEST_MODES = ("all", "quest", "nonquest")
 ITEMS_SORT_KEYS = ("name", "level", "price", "id")
 
+ENEMIES_BOSS_MODES = ("all", "boss", "nonboss")
+ENEMIES_DEFEATED_MODES = ("all", "defeated", "alive")
+ENEMIES_SORT_KEYS = ("name", "level", "xp", "hp")
+
 # Filter checkbox keys persisted for the Maps tab (see MapsTab._filter_checks).
 MAPS_FILTER_KEYS = (
     "collision",
@@ -208,6 +212,21 @@ class AppSettings:
     items_selected_id: int | None = None
     items_splitter_sizes: list[int] | None = None
     items_column_widths: list[int] | None = None
+    # Enemies tab controls: search/filters/sort, hero whose boss kills are
+    # tracked, selection and layout. Category/rarity None means "all";
+    # rarity "__none__" means enemies without a rarity.
+    enemies_search_text: str | None = None
+    enemies_category: str | None = None
+    enemies_rarity: str | None = None
+    enemies_boss_mode: str | None = None
+    enemies_defeated_mode: str | None = None
+    enemies_hero_slot: int | None = None
+    enemies_level_min: int | None = None
+    enemies_level_max: int | None = None
+    enemies_sort: str | None = None
+    enemies_selected_rel: str | None = None
+    enemies_splitter_sizes: list[int] | None = None
+    enemies_column_widths: list[int] | None = None
 
     @classmethod
     def load(cls, path: Path) -> AppSettings:
@@ -294,6 +313,24 @@ class AppSettings:
             ),
             items_splitter_sizes=_int_list(data.get("items_splitter_sizes")),
             items_column_widths=_int_list(data.get("items_column_widths")),
+            enemies_search_text=_str_or_none(data.get("enemies_search_text")),
+            enemies_category=_str_or_none(data.get("enemies_category")),
+            enemies_rarity=_str_or_none(data.get("enemies_rarity")),
+            enemies_boss_mode=_choice_or_none(
+                data.get("enemies_boss_mode"), ENEMIES_BOSS_MODES
+            ),
+            enemies_defeated_mode=_choice_or_none(
+                data.get("enemies_defeated_mode"), ENEMIES_DEFEATED_MODES
+            ),
+            enemies_hero_slot=_int_or_none(
+                data.get("enemies_hero_slot"), 1, 1000000000
+            ),
+            enemies_level_min=_int_or_none(data.get("enemies_level_min"), 0, 99),
+            enemies_level_max=_int_or_none(data.get("enemies_level_max"), 0, 99),
+            enemies_sort=_choice_or_none(data.get("enemies_sort"), ENEMIES_SORT_KEYS),
+            enemies_selected_rel=_str_or_none(data.get("enemies_selected_rel")),
+            enemies_splitter_sizes=_int_list(data.get("enemies_splitter_sizes")),
+            enemies_column_widths=_int_list(data.get("enemies_column_widths")),
         )
 
     def save(self, path: Path) -> None:
@@ -348,6 +385,18 @@ class AppSettings:
             "items_selected_id": self.items_selected_id,
             "items_splitter_sizes": self.items_splitter_sizes,
             "items_column_widths": self.items_column_widths,
+            "enemies_search_text": self.enemies_search_text,
+            "enemies_category": self.enemies_category,
+            "enemies_rarity": self.enemies_rarity,
+            "enemies_boss_mode": self.enemies_boss_mode,
+            "enemies_defeated_mode": self.enemies_defeated_mode,
+            "enemies_hero_slot": self.enemies_hero_slot,
+            "enemies_level_min": self.enemies_level_min,
+            "enemies_level_max": self.enemies_level_max,
+            "enemies_sort": self.enemies_sort,
+            "enemies_selected_rel": self.enemies_selected_rel,
+            "enemies_splitter_sizes": self.enemies_splitter_sizes,
+            "enemies_column_widths": self.enemies_column_widths,
         }
         path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

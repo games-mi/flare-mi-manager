@@ -19,6 +19,7 @@ from flare_manager.core.icons import IconAtlas
 from flare_manager.core.paths import GamePaths
 from flare_manager.storage.database import CatalogDatabase
 from flare_manager.storage.settings import AppSettings, default_settings_path
+from flare_manager.ui.enemies_tab import EnemiesTab
 from flare_manager.ui.global_search import GlobalSearchDialog
 from flare_manager.ui.heroes_tab import HeroesTab
 from flare_manager.ui.icons import IconProvider
@@ -73,12 +74,18 @@ class MainWindow(QMainWindow):
         self.heroes_tab = HeroesTab(
             self.conn, saves_dir, stack=stack, lang=self.lang, icon_provider=icon_provider
         )
+        self.enemies_tab = EnemiesTab(
+            self.conn, saves_dir, lang=self.lang, settings_path=self.settings_path
+        )
         self.quests_tab = QuestsTab(self.conn, saves_dir, lang=self.lang)
         self.notes_tab = NotesTab(self.conn, settings_path=self.settings_path)
+        self.enemies_tab.open_map.connect(self._open_enemy_map)
+        self.enemies_tab.open_item.connect(self._open_enemy_item)
         self.tabs.addTab(self.items_tab, "Предмети")
         self.tabs.addTab(self.locations_tab, "Локації")
         self.tabs.addTab(self.maps_tab, "Мапи")
         self.tabs.addTab(self.heroes_tab, "Герої та скрині")
+        self.tabs.addTab(self.enemies_tab, "Вороги")
         self.tabs.addTab(self.quests_tab, "Квести")
         self.tabs.addTab(self.notes_tab, "Нотатки")
         self.setCentralWidget(self.tabs)
@@ -172,7 +179,16 @@ class MainWindow(QMainWindow):
         self.locations_tab.set_lang(self.lang)
         self.maps_tab.set_lang(self.lang)
         self.heroes_tab.set_lang(self.lang)
+        self.enemies_tab.set_lang(self.lang)
         self.quests_tab.set_lang(self.lang)
+
+    def _open_enemy_map(self, map_rel: str) -> None:
+        self.tabs.setCurrentWidget(self.maps_tab)
+        self.maps_tab.select_map(map_rel)
+
+    def _open_enemy_item(self, item_id: int) -> None:
+        self.tabs.setCurrentWidget(self.items_tab)
+        self.items_tab.select_item(item_id)
 
     def open_global_search(self) -> None:
         dialog = GlobalSearchDialog(self.conn, lang=self.lang, parent=self)
@@ -193,10 +209,8 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.quests_tab)
             self.quests_tab.select_quest(key)
         elif kind == "enemy":
-            home_maps = queries.enemy_home_maps(self.conn, key)
-            self.tabs.setCurrentWidget(self.locations_tab)
-            if home_maps:
-                self.locations_tab.select_map(home_maps[0])
+            self.tabs.setCurrentWidget(self.enemies_tab)
+            self.enemies_tab.select_enemy(key)
         elif kind == "npc":
             home_maps = queries.npc_home_maps(self.conn, key)
             self.tabs.setCurrentWidget(self.locations_tab)
@@ -239,6 +253,7 @@ class MainWindow(QMainWindow):
         self.locations_tab.refresh_heroes()
         self.maps_tab.refresh_list()
         self.heroes_tab.refresh_all()
+        self.enemies_tab.refresh_all()
         self.quests_tab.refresh_all()
         self._update_status_from_meta()
         self.status.showMessage(
@@ -253,6 +268,7 @@ class MainWindow(QMainWindow):
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
         self.items_tab.save_state()
+        self.enemies_tab.save_state()
         self.notes_tab.save_state()
         self._save_window_geometry()
         self.db.close()

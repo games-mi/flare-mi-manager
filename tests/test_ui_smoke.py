@@ -37,7 +37,7 @@ def test_main_window_tabs_and_data(app, tmp_path):
 
     window = MainWindow(db_path, game_paths=paths, stack=stack)
     try:
-        assert window.tabs.count() == 6
+        assert window.tabs.count() == 7
         # Items tab populated from the fixture DB.
         assert window.items_tab.table.rowCount() == 2
         for row in range(window.items_tab.table.rowCount()):
@@ -84,6 +84,25 @@ def test_main_window_tabs_and_data(app, tmp_path):
         ).fetchone()
         assert rows["title"] == "Перейменована"
         assert rows["body"] == "Текст нотатки"
+        # Enemies tab: fixture enemy listed, detail + loot aggregated.
+        enemies = window.enemies_tab
+        assert enemies.table.rowCount() == 1
+        app.processEvents()
+        assert "Test Goblin" in enemies.detail.toPlainText()
+        # loot/test_loot.txt (currency + item 1 + section item 2) + direct 1 + quest 2.
+        assert enemies.loot_table.rowCount() == 5
+        # Boss filter hides the non-boss fixture enemy.
+        enemies.boss_combo.setCurrentIndex(enemies.boss_combo.findData("boss"))
+        app.processEvents()
+        assert enemies.table.rowCount() == 0
+        enemies.boss_combo.setCurrentIndex(0)
+        app.processEvents()
+        assert enemies.table.rowCount() == 1
+        # Global search navigates enemies to the Enemies tab.
+        window.open_search_result(("enemy", "enemies/test_enemy.txt", "Test Goblin", ""))
+        app.processEvents()
+        assert window.tabs.currentWidget() is window.enemies_tab
+        assert "Test Goblin" in window.enemies_tab.detail.toPlainText()
         # Global search finds the sword by Ukrainian name and navigates to it.
         from flare_manager.storage import queries
 
