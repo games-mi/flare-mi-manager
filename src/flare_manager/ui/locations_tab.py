@@ -38,8 +38,22 @@ from flare_manager.core.save_reader import find_heroes
 from flare_manager.storage import queries
 from flare_manager.ui.maps_tab import MapCanvas, _layer_grid, build_map_markers
 
-NODE_W, NODE_H = 196, 58
+# Node width fits the longest lines below; NODE_H is only the minimum
+# height — MapNode grows downward to fit bosses/NPCs/heroes actually shown.
+NODE_W, NODE_H = 284, 58
 ROOT_MAP = "maps/hyperspace.txt"
+
+_MAX_SECTION_LINES = 3  # per section (bosses / NPCs / heroes), then "+N ще"
+_ROLE_ICONS = {"торговець": "⚖", "квест": "❗"}
+
+
+def _level_range_text(levels: list[int]) -> str:
+    """Spawn levels as ``5`` or ``3–7`` (``—`` when spawns carry no level)."""
+    if not levels:
+        return "—"
+    if len(levels) == 1:
+        return str(levels[0])
+    return f"{levels[0]}–{levels[-1]}"
 
 
 def _elide(text: str, limit: int) -> str:
@@ -47,34 +61,115 @@ def _elide(text: str, limit: int) -> str:
 
 
 class MapNode(QGraphicsRectItem):
-    def __init__(self, rel_path: str, title: str, hero_text: str, on_move) -> None:
-        super().__init__(0, 0, NODE_W, NODE_H)
+    """Graph node for one map; height grows to fit every line it shows.
+
+    Lines, top to bottom: English title, Ukrainian title (when a translation
+    exists and differs), a meta line (``◎`` hyperspace-portal icon and/or
+    ``⚔`` monster level), boss lines (``☠``), NPC lines (role icon, name and
+    role in text), then hero lines (``★``). Sections longer than
+    ``_MAX_SECTION_LINES`` collapse into a ``+N ще`` line; the full text is
+    kept in the item tooltip.
+    """
+
+    def __init__(
+        self,
+        rel_path: str,
+        title: str,
+        hero_text: str,
+        on_move,
+        *,
+        title_uk: str | None = None,
+        monster_level_text: str | None = None,
+        has_portal: bool = False,
+        bosses=(),
+        npcs=(),
+        heroes=(),
+    ) -> None:
         self.rel_path = rel_path
         self.on_move = on_move
+        self.title_en = title
+        self.title_uk = title_uk or ""
+        self.monster_level_text = monster_level_text
+        self.has_portal = bool(has_portal)
+        self.bosses: list[str] = [str(b) for b in bosses]
+        self.npcs: list[tuple[str, tuple[str, ...]]] = [
+            (str(item), ()) if isinstance(item, str) else (str(item[0]), tuple(item[1]))
+            for item in npcs
+        ]
+        self.heroes: list[str] = [str(h) for h in heroes] or (
+            [hero_text] if hero_text else []
+        )
+
+        # (text, color, pixel size, bold, italic)
+        lines: list[tuple[str, str, int, bool, bool]] = [
+            (self.title_en, "#eaf4ff", 13, True, False)
+        ]
+        if self.title_uk and self.title_uk != self.title_en:
+            lines.append((self.title_uk, "#9fc3e0", 12, False, True))
+        meta_parts: list[str] = []
+        if self.has_portal:
+            meta_parts.append("◎ Гіперпортал")
+        if self.monster_level_text is not None:
+            meta_parts.append(f"⚔ Монстри: рів. {self.monster_level_text}")
+        if meta_parts:
+            lines.append((" · ".join(meta_parts), "#aebacd", 10, False, False))
+        lines.extend(
+            (f"☠ {boss}", "#f87171", 11, False, False)
+            for boss in self._capped(self.bosses)
+        )
+        for name, roles in self.npcs[:_MAX_SECTION_LINES]:
+            icons = "".join(_ROLE_ICONS.get(role, "") for role in roles) or "☺"
+            role_text = ", ".join(roles) or "NPC"
+            lines.append((f"{icons} {name} — {role_text}", "#7ee2a0", 11, False, False))
+        if len(self.npcs) > _MAX_SECTION_LINES:
+            lines.append(
+                (f"☺ +{len(self.npcs) - _MAX_SECTION_LINES} ще", "#7ee2a0", 11, False, False)
+            )
+        lines.extend(
+            (f"★ {hero}", "#b7e4a8", 11, False, False)
+            for hero in self._capped(self.heroes)
+        )
+
+        height = max(float(NODE_H), 8.0 + sum(size + 4 for _, _, size, _, _ in lines) + 4)
+        super().__init__(0, 0, NODE_W, height)
+        y = 8.0
+        self.text_items: list[QGraphicsSimpleTextItem] = []
+        for text, color, size, bold, italic in lines:
+            limit = {13: 32, 12: 36, 11: 40, 10: 44}.get(size, 44)
+            item = QGraphicsSimpleTextItem(_elide(text, limit), self)
+            item.setBrush(QColor(color))
+            item.setPos(8, y)
+            font = item.font()
+            font.setPixelSize(size)
+            font.setBold(bold)
+            font.setItalic(italic)
+            item.setFont(font)
+            self.text_items.append(item)
+            y += size + 4
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
         self.setBrush(QColor("#2e4a62"))
         self.setPen(QPen(QColor("#9fc3e0"), 1.5))
-        self.label = QGraphicsSimpleTextItem(_elide(title, 30), self)
-        self.label.setBrush(QColor("#eaf4ff"))
-        self.label.setPos(8, 5)
-        font = self.label.font()
-        font.setPixelSize(11)
-        font.setBold(True)
-        self.label.setFont(font)
-        self.sublabel = QGraphicsSimpleTextItem(_elide(rel_path.removeprefix("maps/"), 34), self)
-        self.sublabel.setBrush(QColor("#9db8cc"))
-        self.sublabel.setPos(8, 22)
-        sub_font = self.sublabel.font()
-        sub_font.setPixelSize(9)
-        self.sublabel.setFont(sub_font)
-        if hero_text:
-            heroes_label = QGraphicsSimpleTextItem(_elide(f"★ {hero_text}", 34), self)
-            heroes_label.setBrush(QColor("#b7e4a8"))
-            heroes_label.setPos(8, 39)
-            hero_font = heroes_label.font()
-            hero_font.setPixelSize(9)
-            heroes_label.setFont(hero_font)
+        self.label = self.text_items[0]
+        self.sublabel = self.text_items[1] if self.title_uk and self.title_uk != self.title_en else None
+        self.setToolTip(
+            "\n".join(
+                [self.title_en]
+                + ([self.title_uk] if self.title_uk and self.title_uk != self.title_en else [])
+                + (["Портал у гіперпростір"] if self.has_portal else [])
+                + ([f"Монстри: рів. {self.monster_level_text}"] if self.monster_level_text is not None else [])
+                + [f"Бос: {b}" for b in self.bosses]
+                + [f"NPC: {name} ({', '.join(roles) or 'NPC'})" for name, roles in self.npcs]
+                + [f"Герой: {h}" for h in self.heroes]
+            )
+        )
+
+    @staticmethod
+    def _capped(items: list[str]) -> list[str]:
+        shown = list(items[:_MAX_SECTION_LINES])
+        if len(items) > _MAX_SECTION_LINES:
+            shown.append(f"+{len(items) - _MAX_SECTION_LINES} ще")
+        return shown
 
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
@@ -158,7 +253,9 @@ class LocationsTab(QWidget):
         self.rebuild_graph()
 
     # -- graph -----------------------------------------------------------
-    def _layout_positions(self, maps, edges) -> dict[str, tuple[float, float]]:
+    def _layout_positions(
+        self, maps, edges, heights: dict[str, float] | None = None
+    ) -> dict[str, tuple[float, float]]:
         adjacency: dict[str, set[str]] = defaultdict(set)
         for edge in edges:
             adjacency[edge["map_rel"]].add(edge["intermap_rel"])
@@ -181,10 +278,13 @@ class LocationsTab(QWidget):
             rel = game_map["rel_path"]
             by_depth[depth.get(rel, max_depth)].append(rel)
 
+        heights = heights or {}
         positions: dict[str, tuple[float, float]] = {}
         for layer_depth, rels in sorted(by_depth.items()):
-            for index, rel in enumerate(sorted(rels)):
-                positions[rel] = (layer_depth * (NODE_W + 90), index * (NODE_H + 36))
+            y_cursor = 0.0
+            for rel in sorted(rels):
+                positions[rel] = (layer_depth * (NODE_W + 90), y_cursor)
+                y_cursor += heights.get(rel, NODE_H) + 36
         saved = queries.map_layouts(self.conn)
         positions.update({rel: saved[rel] for rel in saved if rel in positions})
         return positions
@@ -193,7 +293,45 @@ class LocationsTab(QWidget):
         self.scene.clear()
         maps = queries.list_maps(self.conn)
         edges = queries.map_edges(self.conn)
-        positions = self._layout_positions(maps, edges)
+        summaries = queries.map_node_summaries(self.conn, self.lang)
+
+        # Nodes first: their (variable) heights drive the column stacking.
+        self.nodes: dict[str, MapNode] = {}
+        for game_map in maps:
+            rel = game_map["rel_path"]
+            title_en = game_map["title"] or Path(rel).stem
+            title_uk = queries.localized(self.conn, game_map["title"], "uk")
+            if not title_uk or title_uk == title_en:
+                title_uk = ""
+            summary = summaries.get(rel, {})
+            levels = summary.get("levels") or []
+            level_text = _level_range_text(levels) if summary.get("has_spawns") else None
+            bosses = [
+                f"{name} (рів. {level})" if level is not None else name
+                for name, level in summary.get("bosses", [])
+            ]
+            hero_names = self.heroes_by_map.get(rel, [])
+            node = MapNode(
+                rel,
+                title_en,
+                ", ".join(hero_names),
+                self._save_layout,
+                title_uk=title_uk or None,
+                monster_level_text=level_text,
+                has_portal=bool(summary.get("has_hyperspace_portal")),
+                bosses=bosses,
+                npcs=summary.get("npcs", []),
+                heroes=hero_names,
+            )
+            self.nodes[rel] = node
+
+        heights = {rel: node.rect().height() for rel, node in self.nodes.items()}
+        positions = self._layout_positions(maps, edges, heights)
+        for rel, node in self.nodes.items():
+            x, y = positions.get(rel, (0, 0))
+            node.setPos(x, y)
+            node.setZValue(1)
+            self.scene.addItem(node)
 
         for edge in edges:
             start = positions.get(edge["map_rel"])
@@ -207,23 +345,13 @@ class LocationsTab(QWidget):
             if is_waypoint:
                 pen.setStyle(Qt.PenStyle.DashLine)
             line = self.scene.addLine(
-                start[0] + NODE_W / 2, start[1] + NODE_H / 2,
-                end[0] + NODE_W / 2, end[1] + NODE_H / 2,
+                start[0] + NODE_W / 2,
+                start[1] + heights.get(edge["map_rel"], NODE_H) / 2,
+                end[0] + NODE_W / 2,
+                end[1] + heights.get(edge["intermap_rel"], NODE_H) / 2,
                 pen,
             )
             line.setZValue(0)
-
-        self.nodes: dict[str, MapNode] = {}
-        for game_map in maps:
-            rel = game_map["rel_path"]
-            title = queries.localized(self.conn, game_map["title"], self.lang) or rel
-            hero_names = self.heroes_by_map.get(rel, [])
-            node = MapNode(rel, title, ", ".join(hero_names), self._save_layout)
-            x, y = positions.get(rel, (0, 0))
-            node.setPos(x, y)
-            node.setZValue(1)
-            self.scene.addItem(node)
-            self.nodes[rel] = node
         if not getattr(self, "_selection_connected", False):
             self.scene.selectionChanged.connect(self._on_selection_changed)
             self._selection_connected = True

@@ -260,6 +260,118 @@ def map_layouts(conn: sqlite3.Connection) -> dict[str, tuple[float, float]]:
     return {r["map_rel"]: (r["x"], r["y"]) for r in rows}
 
 
+HYPERSPACE_REL = "maps/hyperspace.txt"
+
+
+def map_node_summaries(conn: sqlite3.Connection, lang: str) -> dict[str, dict]:
+    """Per-map facts shown on Locations graph nodes.
+
+    Returns ``{map_rel: {"levels": [int], "has_spawns": bool,
+    "bosses": [(name, level)], "npcs": [(name, [role])],
+    "has_hyperspace_portal": bool}}`` for every map in the catalog.
+
+    Bosses are enemies with a ``defeat_status`` whose category spawns on the
+    map (same rule as :func:`map_detail`). NPC roles come from catalog data:
+    ``торговець`` when the NPC is a vendor, ``квест`` when a dialog reward
+    makes it a quest_reward source. A location counts as having a hyperspace
+    portal when an intermap event links it with the hyperspace map in either
+    direction (the map's own portal event, or a waypoint event from
+    hyperspace to the map).
+    """
+    summaries: dict[str, dict] = {
+        row["rel_path"]: {
+            "levels": [],
+            "has_spawns": False,
+            "bosses": [],
+            "npcs": [],
+            "has_hyperspace_portal": False,
+        }
+        for row in conn.execute("SELECT rel_path FROM maps")
+    }
+
+    def summary(rel: str) -> dict:
+        return summaries.setdefault(
+            rel,
+            {
+                "levels": [],
+                "has_spawns": False,
+                "bosses": [],
+                "npcs": [],
+                "has_hyperspace_portal": False,
+            },
+        )
+
+    spawn_categories: dict[str, set[str]] = {}
+    for row in conn.execute("SELECT map_rel, category, level FROM map_enemy_spawns"):
+        entry = summary(row["map_rel"])
+        entry["has_spawns"] = True
+        if row["level"] is not None and row["level"] not in entry["levels"]:
+            entry["levels"].append(row["level"])
+        if row["category"]:
+            spawn_categories.setdefault(row["map_rel"], set()).add(row["category"])
+    for entry in summaries.values():
+        entry["levels"].sort()
+
+    bosses_by_category: dict[str, list[tuple[str, str, int | None]]] = {}
+    for row in conn.execute(
+        "SELECT rel_path, name, level, categories FROM enemies"
+        " WHERE defeat_status IS NOT NULL AND defeat_status != ''"
+    ):
+        for category in (row["categories"] or "").split(","):
+            category = category.strip()
+            if category:
+                bosses_by_category.setdefault(category, []).append(
+                    (row["rel_path"], row["name"], row["level"])
+                )
+    for rel, categories in spawn_categories.items():
+        seen: dict[str, tuple[str, int | None]] = {}
+        for category in categories:
+            for boss_rel, boss_name, boss_level in bosses_by_category.get(category, []):
+                seen[boss_rel] = (localized(conn, boss_name, lang), boss_level)
+        summaries[rel]["bosses"] = sorted(
+            seen.values(), key=lambda b: (b[1] is None, b[1] or 0, b[0].lower())
+        )
+
+    quest_npcs = {
+        row["source_ref"]
+        for row in conn.execute(
+            "SELECT DISTINCT source_ref FROM item_sources WHERE source_type = 'quest_reward'"
+        )
+    }
+    seen_npcs: dict[str, set[str]] = {}
+    for row in conn.execute(
+        "SELECT mn.map_rel, mn.filename, n.name, n.vendor FROM map_npcs mn"
+        " LEFT JOIN npcs n ON n.rel_path = mn.filename"
+    ):
+        if row["filename"] in seen_npcs.get(row["map_rel"], set()):
+            continue
+        seen_npcs.setdefault(row["map_rel"], set()).add(row["filename"])
+        roles: list[str] = []
+        if row["vendor"]:
+            roles.append("торговець")
+        if row["filename"] in quest_npcs:
+            roles.append("квест")
+        name = (
+            localized(conn, row["name"], lang)
+            or (row["filename"].rsplit("/", 1)[-1].removesuffix(".txt") if row["filename"] else "")
+            or "NPC"
+        )
+        summary(row["map_rel"])["npcs"].append((name, roles))
+    for entry in summaries.values():
+        entry["npcs"].sort(key=lambda npc: npc[0].lower())
+
+    for row in conn.execute(
+        "SELECT map_rel, intermap_rel FROM map_events"
+        " WHERE intermap_rel IS NOT NULL AND intermap_rel != ''"
+    ):
+        if row["intermap_rel"] == HYPERSPACE_REL:
+            summary(row["map_rel"])["has_hyperspace_portal"] = True
+        elif row["map_rel"] == HYPERSPACE_REL:
+            summary(row["intermap_rel"])["has_hyperspace_portal"] = True
+
+    return summaries
+
+
 def map_detail(conn: sqlite3.Connection, rel_path: str) -> dict:
     spawns = conn.execute(
         "SELECT category, level, COUNT(*) AS n FROM map_enemy_spawns"
