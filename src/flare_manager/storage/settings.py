@@ -1,4 +1,4 @@
-"""App settings (game paths, Maps tab state), stored next to the catalog DB."""
+"""App settings (game paths, Maps/Items tab state), stored next to the DB."""
 
 from __future__ import annotations
 
@@ -61,6 +61,15 @@ def _float_or_none(value: object) -> float | None:
     return None
 
 
+def _bounded_float_or_none(value: object, lo: float, hi: float) -> float | None:
+    number = _float_or_none(value)
+    return number if number is not None and lo <= number <= hi else None
+
+
+def _choice_or_none(value: object, choices: tuple[str, ...]) -> str | None:
+    return value if isinstance(value, str) and value in choices else None
+
+
 def _bool_dict(value: object, keys: tuple[str, ...]) -> dict[str, bool] | None:
     if not isinstance(value, dict):
         return None
@@ -116,6 +125,9 @@ def _view_dict(value: object) -> dict[str, dict[str, float]]:
             result[rel] = view
     return result
 
+
+ITEMS_QUEST_MODES = ("all", "quest", "nonquest")
+ITEMS_SORT_KEYS = ("name", "level", "price", "id")
 
 # Filter checkbox keys persisted for the Maps tab (see MapsTab._filter_checks).
 MAPS_FILTER_KEYS = (
@@ -181,6 +193,21 @@ class AppSettings:
     maps_panel_visible: bool | None = None
     # Per-map canvas views (zoom/pan/angle), keyed by map rel_path.
     maps_views: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Items tab controls: search/filters/sort, selection and layout.
+    # Quality/bonus_stat None means "all" (combo index 0), bonus_min None
+    # means 0 (any bonus value).
+    items_search_text: str | None = None
+    items_quality: str | None = None
+    items_unique_only: bool | None = None
+    items_quest_mode: str | None = None
+    items_bonus_stat: str | None = None
+    items_bonus_min: float | None = None
+    items_level_min: int | None = None
+    items_level_max: int | None = None
+    items_sort: str | None = None
+    items_selected_id: int | None = None
+    items_splitter_sizes: list[int] | None = None
+    items_column_widths: list[int] | None = None
 
     @classmethod
     def load(cls, path: Path) -> AppSettings:
@@ -249,6 +276,24 @@ class AppSettings:
             maps_angle=_float_or_none(data.get("maps_angle")),
             maps_panel_visible=_bool_or_none(data.get("maps_panel_visible")),
             maps_views=_view_dict(data.get("maps_views")),
+            items_search_text=_str_or_none(data.get("items_search_text")),
+            items_quality=_str_or_none(data.get("items_quality")),
+            items_unique_only=_bool_or_none(data.get("items_unique_only")),
+            items_quest_mode=_choice_or_none(
+                data.get("items_quest_mode"), ITEMS_QUEST_MODES
+            ),
+            items_bonus_stat=_str_or_none(data.get("items_bonus_stat")),
+            items_bonus_min=_bounded_float_or_none(
+                data.get("items_bonus_min"), 0, 100000
+            ),
+            items_level_min=_int_or_none(data.get("items_level_min"), 0, 99),
+            items_level_max=_int_or_none(data.get("items_level_max"), 0, 99),
+            items_sort=_choice_or_none(data.get("items_sort"), ITEMS_SORT_KEYS),
+            items_selected_id=_int_or_none(
+                data.get("items_selected_id"), 1, 1000000000
+            ),
+            items_splitter_sizes=_int_list(data.get("items_splitter_sizes")),
+            items_column_widths=_int_list(data.get("items_column_widths")),
         )
 
     def save(self, path: Path) -> None:
@@ -291,6 +336,18 @@ class AppSettings:
             "maps_angle": self.maps_angle,
             "maps_panel_visible": self.maps_panel_visible,
             "maps_views": self.maps_views,
+            "items_search_text": self.items_search_text,
+            "items_quality": self.items_quality,
+            "items_unique_only": self.items_unique_only,
+            "items_quest_mode": self.items_quest_mode,
+            "items_bonus_stat": self.items_bonus_stat,
+            "items_bonus_min": self.items_bonus_min,
+            "items_level_min": self.items_level_min,
+            "items_level_max": self.items_level_max,
+            "items_sort": self.items_sort,
+            "items_selected_id": self.items_selected_id,
+            "items_splitter_sizes": self.items_splitter_sizes,
+            "items_column_widths": self.items_column_widths,
         }
         path.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

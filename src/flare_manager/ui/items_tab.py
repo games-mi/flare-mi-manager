@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from flare_manager.storage import queries
+from flare_manager.storage.settings import AppSettings
 
 _SOURCE_LABELS = {
     "enemy": "Ворог",
@@ -42,13 +44,127 @@ def _short_source(path: str) -> str:
 
 
 class ItemsTab(QWidget):
-    def __init__(self, conn: sqlite3.Connection, lang: str = "uk", icon_provider=None) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        lang: str = "uk",
+        icon_provider=None,
+        settings_path: Path | None = None,
+    ) -> None:
         super().__init__()
         self.conn = conn
         self.lang = lang
         self.icon_provider = icon_provider
+        self.settings_path = Path(settings_path) if settings_path else None
+        # Persisted-control state (settings.json); filled by _restore_state().
+        self._restoring = False
+        self._selected_item_id: int | None = None
         self._build_ui()
         self.refresh()
+
+    # -- persisted control state (settings.json) --------------------------------
+    # Covers the search/filters/sort controls, the selected item, the
+    # table/detail splitter and the table column widths.
+    def _restore_state(self) -> None:
+        if self.settings_path is None:
+            return
+        settings = AppSettings.load(self.settings_path)
+        self._selected_item_id = settings.items_selected_id
+        self._restoring = True
+        try:
+            # Signals are blocked so intermediate refreshes cannot clobber
+            # the restored selection; __init__ refreshes once at the end.
+            if settings.items_search_text:
+                self.search_edit.blockSignals(True)
+                self.search_edit.setText(settings.items_search_text)
+                self.search_edit.blockSignals(False)
+            for combo, value in (
+                (self.quality_combo, settings.items_quality),
+                (self.quest_combo, settings.items_quest_mode),
+                (self.bonus_combo, settings.items_bonus_stat),
+                (self.sort_combo, settings.items_sort),
+            ):
+                if value is None:
+                    continue
+                index = combo.findData(value)
+                if index >= 0:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(index)
+                    combo.blockSignals(False)
+            if settings.items_unique_only is not None:
+                self.unique_check.blockSignals(True)
+                self.unique_check.setChecked(settings.items_unique_only)
+                self.unique_check.blockSignals(False)
+            for spin, value in (
+                (self.bonus_min_spin, settings.items_bonus_min),
+                (self.level_min_spin, settings.items_level_min),
+                (self.level_max_spin, settings.items_level_max),
+            ):
+                if value is None:
+                    continue
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+            sizes = settings.items_splitter_sizes
+            if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
+                self.splitter.setSizes([int(v) for v in sizes])
+            widths = settings.items_column_widths
+            if widths and len(widths) == self.table.columnCount() and all(
+                v > 0 for v in widths
+            ):
+                for column, width in enumerate(widths):
+                    self.table.setColumnWidth(column, int(width))
+        finally:
+            self._restoring = False
+
+    def save_state(self) -> None:
+        """Flush persisted state now (MainWindow calls this on close)."""
+        self._save_state()
+
+    def _save_state(self, *_args: object) -> None:
+        if self.settings_path is None or self._restoring:
+            return
+        selected_id = self._table_selected_id()
+        if selected_id is not None:
+            self._selected_item_id = selected_id
+        try:
+            settings = AppSettings.load(self.settings_path)
+            settings.items_search_text = self.search_edit.text() or None
+            settings.items_quality = self.quality_combo.currentData()
+            settings.items_unique_only = self.unique_check.isChecked()
+            settings.items_quest_mode = self.quest_combo.currentData() or "all"
+            settings.items_bonus_stat = self.bonus_combo.currentData()
+            settings.items_bonus_min = float(self.bonus_min_spin.value()) or None
+            settings.items_level_min = self.level_min_spin.value()
+            settings.items_level_max = self.level_max_spin.value()
+            settings.items_sort = self.sort_combo.currentData() or "name"
+            settings.items_selected_id = self._selected_item_id
+            sizes = self.splitter.sizes()
+            if len(sizes) == 2 and all(v > 0 for v in sizes):
+                settings.items_splitter_sizes = [int(v) for v in sizes]
+            widths = [
+                self.table.columnWidth(column)
+                for column in range(self.table.columnCount())
+            ]
+            if widths and all(v > 0 for v in widths):
+                settings.items_column_widths = widths
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # persisted UI state is a nicety; never break the UI over it
+
+    def _table_selected_id(self) -> int | None:
+        selected = self.table.selectedItems()
+        if not selected:
+            return None
+        value = selected[0].data(Qt.ItemDataRole.UserRole)
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _on_column_resized(self, logical_index: int, *_args: object) -> None:
+        # Columns 1 and 6 are stretch-to-fill: they resize with the window
+        # and have no meaningful persisted width.
+        if logical_index in (1, 6):
+            return
+        self._save_state()
 
     def set_lang(self, lang: str) -> None:
         self.lang = lang
@@ -61,43 +177,51 @@ class ItemsTab(QWidget):
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText("Пошук за назвою або ID…")
         self.search_edit.textChanged.connect(self.refresh)
+        self.search_edit.textChanged.connect(self._save_state)
 
         self.quality_combo = QComboBox()
         self.quality_combo.addItem("Якість: усі", None)
         for quality in queries.list_qualities(self.conn):
             self.quality_combo.addItem(f"Якість: {quality}", quality)
         self.quality_combo.currentIndexChanged.connect(self.refresh)
+        self.quality_combo.currentIndexChanged.connect(self._save_state)
 
         self.unique_check = QCheckBox("Тільки унікальні (не квестові)")
         self.unique_check.toggled.connect(self.refresh)
+        self.unique_check.toggled.connect(self._save_state)
 
         self.quest_combo = QComboBox()
         self.quest_combo.addItem("Квестові: усі", "all")
         self.quest_combo.addItem("Квестові: тільки", "quest")
         self.quest_combo.addItem("Квестові: без", "nonquest")
         self.quest_combo.currentIndexChanged.connect(self.refresh)
+        self.quest_combo.currentIndexChanged.connect(self._save_state)
 
         self.bonus_combo = QComboBox()
         self.bonus_combo.addItem("Бонус: усі", None)
         for stat, count in queries.list_bonus_stats(self.conn):
             self.bonus_combo.addItem(f"{stat} ({count})", stat)
         self.bonus_combo.currentIndexChanged.connect(self.refresh)
+        self.bonus_combo.currentIndexChanged.connect(self._save_state)
 
         self.bonus_min_spin = QDoubleSpinBox()
         self.bonus_min_spin.setRange(0, 100000)
         self.bonus_min_spin.setPrefix("≥ ")
         self.bonus_min_spin.setToolTip("Мінімальне значення бонуса (0 = будь-яке)")
         self.bonus_min_spin.valueChanged.connect(self.refresh)
+        self.bonus_min_spin.valueChanged.connect(self._save_state)
 
         self.level_min_spin = QSpinBox()
         self.level_min_spin.setRange(0, 99)
         self.level_min_spin.setPrefix("Рівень ≥ ")
         self.level_min_spin.valueChanged.connect(self.refresh)
+        self.level_min_spin.valueChanged.connect(self._save_state)
         self.level_max_spin = QSpinBox()
         self.level_max_spin.setRange(0, 99)
         self.level_max_spin.setValue(99)
         self.level_max_spin.setPrefix("≤ ")
         self.level_max_spin.valueChanged.connect(self.refresh)
+        self.level_max_spin.valueChanged.connect(self._save_state)
 
         self.sort_combo = QComboBox()
         for label, key in (
@@ -105,6 +229,7 @@ class ItemsTab(QWidget):
         ):
             self.sort_combo.addItem(f"Сорт.: {label}", key)
         self.sort_combo.currentIndexChanged.connect(self.refresh)
+        self.sort_combo.currentIndexChanged.connect(self._save_state)
 
         reset_button = QPushButton("Скинути")
         reset_button.clicked.connect(self._reset_filters)
@@ -124,7 +249,8 @@ class ItemsTab(QWidget):
         self.count_label = QLabel()
         root.addWidget(self.count_label)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = self.splitter
 
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
@@ -139,6 +265,7 @@ class ItemsTab(QWidget):
             6, QHeaderView.ResizeMode.Stretch
         )
         self.table.itemSelectionChanged.connect(self._show_selected)
+        self.table.itemSelectionChanged.connect(self._save_state)
         splitter.addWidget(self.table)
 
         self.detail = QPlainTextEdit()
@@ -146,6 +273,10 @@ class ItemsTab(QWidget):
         splitter.addWidget(self.detail)
         splitter.setSizes([760, 420])
         root.addWidget(splitter, 1)
+
+        self._restore_state()
+        self.splitter.splitterMoved.connect(self._save_state)
+        self.table.horizontalHeader().sectionResized.connect(self._on_column_resized)
 
     def select_item(self, item_id: int) -> None:
         self._reset_filters()
@@ -206,11 +337,23 @@ class ItemsTab(QWidget):
         self.count_label.setText(f"Знайдено предметів: {len(rows)}")
         self._current_bonus_cache = bonus_cache
         if rows:
-            self.table.selectRow(0)
-            # Row 0 may stay "selected" across a filter change without
-            # emitting selectionChanged; refresh the detail pane explicitly.
+            # Restore the previously selected item when it is still in the
+            # filtered list (e.g. after a restart); otherwise the first row.
+            target = 0
+            if self._selected_item_id is not None:
+                for row_index, row in enumerate(rows):
+                    if row["item_id"] == self._selected_item_id:
+                        target = row_index
+                        break
+            self.table.selectRow(target)
+            cell = self.table.item(target, 0)
+            if cell is not None:
+                self.table.scrollToItem(cell)
+            # The selected row may stay "selected" across a filter change
+            # without emitting selectionChanged; refresh the detail explicitly.
             self._show_selected()
         else:
+            self._selected_item_id = None
             self.detail.clear()
 
     def _show_selected(self) -> None:
@@ -218,6 +361,8 @@ class ItemsTab(QWidget):
         if not selected:
             return
         item_id = selected[0].data(Qt.ItemDataRole.UserRole)
+        if isinstance(item_id, int) and not isinstance(item_id, bool):
+            self._selected_item_id = item_id
         row = self.conn.execute("SELECT * FROM items WHERE item_id = ?", (item_id,)).fetchone()
         if row is None:
             return

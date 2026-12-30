@@ -63,7 +63,9 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self.tabs = QTabWidget()
         saves_dir = game_paths.saves_dir if game_paths else None
-        self.items_tab = ItemsTab(self.conn, lang=self.lang, icon_provider=icon_provider)
+        self.items_tab = ItemsTab(
+            self.conn, lang=self.lang, icon_provider=icon_provider, settings_path=self.settings_path
+        )
         self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang)
         self.maps_tab = MapsTab(
             self.conn, stack, lang=self.lang, settings_path=self.settings_path
@@ -250,6 +252,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.wait()
+        self.items_tab.save_state()
         self.notes_tab.save_state()
         self._save_window_geometry()
         self.db.close()
