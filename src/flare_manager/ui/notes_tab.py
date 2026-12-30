@@ -10,14 +10,17 @@ the tree selection, while extra tabs (opened from the tree's context menu,
 closable via their × buttons) stay bound to the note they were opened for.
 Tab strip state (open tabs, active tab, per-tab editor views) is persisted
 per storage mode together with tree expansion/selection and splitter sizes.
+Siblings in the tree can be ordered by title (ascending/descending) or by
+the order they were added; the choice is kept in the app settings.
 """
 
 from __future__ import annotations
 
 import sqlite3
+from functools import cmp_to_key
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QCollator, QLocale, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -44,6 +47,8 @@ from flare_manager.storage.settings import AppSettings
 
 _AnyNote = notes_repo.Note | file_notes.FileNote
 _CURRENT_TAB_TITLE = "Поточний"
+_NOTE_SORTS = ("title_asc", "title_desc", "added")
+_DEFAULT_NOTE_SORT = "title_asc"
 
 
 class _NoteEditorPane(QWidget):
@@ -73,6 +78,7 @@ class NotesTab(QWidget):
         self.settings_path = Path(settings_path) if settings_path else None
         self._current_id: int | str | None = None
         self._mode = "db"
+        self._sort = _DEFAULT_NOTE_SORT
         self._rebuilding = False
         self._clearing_tabs = False
         # Persisted UI state, per storage mode (see _save_state/_restore_settings).
@@ -115,6 +121,13 @@ class NotesTab(QWidget):
             self.storage_combo.blockSignals(True)
             self.storage_combo.setCurrentIndex(self.storage_combo.findData("file"))
             self.storage_combo.blockSignals(False)
+        if settings.notes_sort in _NOTE_SORTS:
+            self._sort = settings.notes_sort
+            index = self.sort_combo.findData(self._sort)
+            if index >= 0:
+                self.sort_combo.blockSignals(True)
+                self.sort_combo.setCurrentIndex(index)
+                self.sort_combo.blockSignals(False)
         self._sync_storage_controls()
         sizes = settings.notes_splitter_sizes
         if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
@@ -182,6 +195,7 @@ class NotesTab(QWidget):
             settings = AppSettings.load(self.settings_path)
             settings.notes_storage = self._mode
             settings.notes_dir = self.dir_edit.text().strip() or None
+            settings.notes_sort = self._sort
             sizes = self.splitter.sizes()
             if len(sizes) == 2 and all(v > 0 for v in sizes):
                 settings.notes_splitter_sizes = [int(v) for v in sizes]
@@ -211,6 +225,7 @@ class NotesTab(QWidget):
 
     def _wire_pane(self, pane: _NoteEditorPane) -> None:
         pane.title_edit.textChanged.connect(lambda _t, p=pane: self._save_pane(p))
+        pane.title_edit.editingFinished.connect(self._on_title_editing_finished)
         # QPlainTextEdit.textChanged carries no argument, QLineEdit's carries text.
         pane.body_edit.textChanged.connect(lambda _t=None, p=pane: self._save_pane(p))
         pane.body_edit.verticalScrollBar().valueChanged.connect(self._schedule_save)
@@ -495,12 +510,22 @@ class NotesTab(QWidget):
         ):
             buttons.addWidget(button)
         buttons.addStretch(1)
+        buttons.addWidget(QLabel("Сортування:"))
+        self.sort_combo = QComboBox()
+        self.sort_combo.addItem("Назва (А–Я)", "title_asc")
+        self.sort_combo.addItem("Назва (Я–А)", "title_desc")
+        self.sort_combo.addItem("Порядок додавання", "added")
+        self.sort_combo.setToolTip("Порядок піднотаток у дереві на кожному рівні")
+        self.sort_combo.currentIndexChanged.connect(self._on_sort_changed)
+        buttons.addWidget(self.sort_combo)
         root.addLayout(buttons)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.splitterMoved.connect(self._schedule_save)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabel("Нотатки")
+        # The header is not a sort control; ordering is set by sort_combo.
+        self.tree.header().setSectionsClickable(False)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._show_tree_context_menu)
         self.tree.currentItemChanged.connect(self._on_selection_changed)
@@ -562,6 +587,38 @@ class NotesTab(QWidget):
             )
             return None
 
+    # -- tree ordering ------------------------------------------------------------------
+
+    def _sort_siblings(self, siblings: list[_AnyNote]) -> None:
+        """Order one sibling group in `by_parent` per the selected sort."""
+        if self._sort == "added":
+            if self._mode == "db":
+                siblings.sort(key=lambda note: note.id)
+            # File notes keep their index.json order as loaded.
+            return
+        collator = QCollator(QLocale("uk_UA"))
+        collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        siblings.sort(
+            key=cmp_to_key(lambda a, b: collator.compare(a.title, b.title)),
+            reverse=self._sort == "title_desc",
+        )
+
+    def _on_sort_changed(self, *_args: object) -> None:
+        value = self.sort_combo.currentData()
+        if value not in _NOTE_SORTS:
+            return
+        self._sort = value
+        self._schedule_save()
+        if not self._restoring:
+            self._reload_preserving_selection()
+
+    def _on_title_editing_finished(self) -> None:
+        # A rename is saved per keystroke; re-sort only once the title field
+        # loses focus, so the item does not jump around while typing.
+        if self._restoring or self._rebuilding or self._sort == "added":
+            return
+        self._reload_preserving_selection()
+
     # -- tree / editor ------------------------------------------------------------------
 
     def refresh_tree(self, select_id: int | str | None = None) -> int:
@@ -574,6 +631,8 @@ class NotesTab(QWidget):
         by_parent: dict[int | str | None, list[_AnyNote]] = {}
         for note in all_notes:
             by_parent.setdefault(note.parent_id, []).append(note)
+        for siblings in by_parent.values():
+            self._sort_siblings(siblings)
         # Drop persisted state of notes that no longer exist (e.g. git delete).
         self._expanded[self._mode].intersection_update(known_ids)
         for views in (self._current_views_by_note[self._mode], self._tab_views[self._mode]):

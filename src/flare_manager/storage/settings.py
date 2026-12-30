@@ -24,6 +24,10 @@ def _notes_storage_or_none(value: object) -> str | None:
     return value if value in ("db", "file") else None
 
 
+def _notes_sort_or_none(value: object) -> str | None:
+    return value if value in ("title_asc", "title_desc", "added") else None
+
+
 def _int_list_allowing_empty(value: object) -> list[int] | None:
     # Unlike _int_list, an empty list is meaningful (e.g. nothing expanded).
     if isinstance(value, list) and all(
@@ -134,6 +138,9 @@ class AppSettings:
     # in notes_dir, for syncing via git); notes_dir is only used in file mode.
     notes_storage: str | None = None
     notes_dir: str | None = None
+    # Notes tree sibling order: "title_asc" (default), "title_desc", "added"
+    # (creation order in the DB / index order for file notes).
+    notes_sort: str | None = None
     # Notes tab layout/state, kept per storage mode because DB ids and file
     # ids live in different namespaces. Editor tabs: the pinned "current"
     # tab plus extra tabs opened per note; active_tab is None for the pinned
@@ -190,6 +197,7 @@ class AppSettings:
             user_config_dir=data.get("user_config_dir") or None,
             notes_storage=_notes_storage_or_none(data.get("notes_storage")),
             notes_dir=_str_or_none(data.get("notes_dir")),
+            notes_sort=_notes_sort_or_none(data.get("notes_sort")),
             notes_splitter_sizes=_int_list(data.get("notes_splitter_sizes")),
             notes_db_expanded_ids=_int_list_allowing_empty(
                 data.get("notes_db_expanded_ids")
@@ -252,6 +260,7 @@ class AppSettings:
             "user_config_dir": self.user_config_dir,
             "notes_storage": self.notes_storage,
             "notes_dir": self.notes_dir,
+            "notes_sort": self.notes_sort,
             "notes_splitter_sizes": self.notes_splitter_sizes,
             "notes_db_expanded_ids": self.notes_db_expanded_ids,
             "notes_db_selected_id": self.notes_db_selected_id,
