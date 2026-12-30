@@ -1,8 +1,10 @@
-"""Locations tab: schematic graph of maps + detail pane.
+"""Locations tab: schematic graph of maps + detail pane + location map.
 
 Nodes are maps, arrows are ``intermap`` events. Layout is BFS-layered from
 Hyperspace by default; user-dragged positions persist in ``map_layout``.
-Heroes currently on a map come from live save reading.
+Heroes currently on a map come from live save reading. The right-hand pane
+splits (vertical splitter) into the textual detail on top and the selected
+location's schematic map below, rendered like the Maps tab canvas.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
+    QLabel,
     QPlainTextEdit,
     QPushButton,
     QSplitter,
@@ -28,8 +31,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from flare_manager.core.catalog import parse_map
+from flare_manager.core.flare_format import parse_file
+from flare_manager.core.mod_stack import ModStack
 from flare_manager.core.save_reader import find_heroes
 from flare_manager.storage import queries
+from flare_manager.ui.maps_tab import MapCanvas, _layer_grid, build_map_markers
 
 NODE_W, NODE_H = 196, 58
 ROOT_MAP = "maps/hyperspace.txt"
@@ -81,11 +88,14 @@ class LocationsTab(QWidget):
         conn: sqlite3.Connection,
         saves_dir: Path | None,
         lang: str = "uk",
+        stack: ModStack | None = None,
     ) -> None:
         super().__init__()
         self.conn = conn
         self.saves_dir = saves_dir
         self.lang = lang
+        self.stack = stack
+        self._current_map_rel: str | None = None
         self.heroes_by_map: dict[str, list[str]] = {}
         self._build_ui()
         self.refresh_heroes()
@@ -110,9 +120,29 @@ class LocationsTab(QWidget):
         self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         splitter.addWidget(self.view)
 
+        # Right-hand pane: textual detail on top, the selected location's
+        # schematic map below (same rendering as the Maps tab), with a
+        # vertical splitter between them.
+        self.detail_splitter = QSplitter(Qt.Orientation.Vertical)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
-        splitter.addWidget(self.detail)
+        self.detail_splitter.addWidget(self.detail)
+
+        map_pane = QWidget()
+        map_layout = QVBoxLayout(map_pane)
+        map_layout.setContentsMargins(0, 0, 0, 0)
+        map_layout.setSpacing(4)
+        self.map_title_label = QLabel("Мапа локації")
+        map_layout.addWidget(self.map_title_label)
+        self.map_canvas = MapCanvas()
+        # The Maps tab minimum (480x360) is too big for this side pane.
+        self.map_canvas.setMinimumSize(320, 240)
+        self.canvas = self.map_canvas  # alias mirroring MapsTab.canvas
+        map_layout.addWidget(self.map_canvas, 1)
+        self.detail_splitter.addWidget(map_pane)
+        self.detail_splitter.setSizes([400, 360])
+
+        splitter.addWidget(self.detail_splitter)
         splitter.setSizes([820, 400])
         root.addWidget(splitter, 1)
 
@@ -226,9 +256,47 @@ class LocationsTab(QWidget):
             self.scene.clearSelection()
             node.setSelected(True)
 
+    def _load_location_map(self, rel_path: str, title: str = "") -> None:
+        """Render the selected location's map below the detail pane.
+
+        Uses the same ``MapCanvas``/markers as the Maps tab; the canvas keeps
+        its wheel-zoom / drag-pan / marker-tooltip behaviour, and hovering a
+        marker shows its title as a tooltip.
+        """
+        self._current_map_rel = rel_path or None
+        self.map_canvas.set_map([], [], None, None)
+        self.map_canvas.set_markers([], [])
+        caption = f"Мапа локації: {title or rel_path}" if rel_path else "Мапа локації"
+        if not rel_path:
+            self.map_title_label.setText(caption)
+            return
+        if self.stack is None:
+            self.map_title_label.setText(f"{caption} (стек модів недоступний)")
+            return
+        resolved = self.stack.resolve(rel_path)
+        if resolved is None:
+            self.map_title_label.setText(f"{caption} (файл не знайдено)")
+            return
+        try:
+            parsed = parse_file(resolved.path, resolver=self.stack)
+            info = parse_map(parsed, rel_path)
+        except Exception:  # noqa: BLE001 - keep the UI alive on a bad map file
+            self.map_title_label.setText(f"{caption} (помилка читання)")
+            return
+        self.map_canvas.set_map(
+            _layer_grid(parsed, "background"),
+            _layer_grid(parsed, "collision"),
+            info.width,
+            info.height,
+        )
+        markers, zones = build_map_markers(info, self.conn, lang=self.lang)
+        self.map_canvas.set_markers(markers, zones)
+        self.map_title_label.setText(caption)
+
     def _select(self, rel_path: str) -> None:
         if not rel_path:
             self.detail.clear()
+            self._load_location_map("")
             return
         row = self.conn.execute("SELECT * FROM maps WHERE rel_path = ?", (rel_path,)).fetchone()
         if row is None:
@@ -281,3 +349,4 @@ class LocationsTab(QWidget):
                 lines.append(f"  {event['tooltip'] or 'loot'} — {event['loot_rel']}")
 
         self.detail.setPlainText("\n".join(lines))
+        self._load_location_map(rel_path, title)

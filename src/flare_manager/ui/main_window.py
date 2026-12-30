@@ -68,7 +68,7 @@ class MainWindow(QMainWindow):
         self.items_tab = ItemsTab(
             self.conn, lang=self.lang, icon_provider=icon_provider, settings_path=self.settings_path
         )
-        self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang)
+        self.locations_tab = LocationsTab(self.conn, saves_dir, lang=self.lang, stack=stack)
         self.maps_tab = MapsTab(
             self.conn, stack, lang=self.lang, settings_path=self.settings_path
         )

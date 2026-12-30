@@ -481,6 +481,170 @@ def _layer_grid(parsed: ParsedFile, layer_type: str) -> list[list[int]]:
     return []
 
 
+def _marker_field_loc(fields: dict[str, list[str]]) -> tuple[int, ...]:
+    return _ints(fields.get("location", [""])[0] if fields.get("location") else None)
+
+
+def build_map_markers(
+    info: MapInfo,
+    conn: sqlite3.Connection | None = None,
+    *,
+    lang: str = "uk",
+    show_enemies: bool = True,
+    show_loot: bool = True,
+    show_transitions: bool = True,
+    show_npcs: bool = True,
+    show_events: bool = True,
+) -> tuple[list[MapMarker], list[SpawnZone]]:
+    """Build canvas markers/zones for a parsed map (shared by Maps/Locations)."""
+    markers: list[MapMarker] = []
+    zones: list[SpawnZone] = []
+
+    for event in info.events:
+        if len(event.location) < 2:
+            continue
+        x, y = event.location[0], event.location[1]
+        w = event.location[2] if len(event.location) > 2 else 1
+        h = event.location[3] if len(event.location) > 3 else 1
+        cx, cy = x + max(w, 1) / 2, y + max(h, 1) / 2
+        fields = event.fields
+        field_text = {key: ", ".join(values) for key, values in fields.items()}
+
+        def joined(key: str, _text: dict[str, str] = field_text) -> str:
+            return _text.get(key, "")
+
+        if event.intermap_rel or fields.get("intramap"):
+            if not show_transitions:
+                continue
+            if event.intermap_rel:
+                pos = ", ".join(str(v) for v in event.intermap_pos)
+                target = f"{event.intermap_rel} ({pos})" if pos else event.intermap_rel
+                kind_title = "Перехід на іншу карту"
+            else:
+                kind_title = "Телепорт (intramap)"
+                target = joined("intramap")
+            lines = [
+                event.tooltip or kind_title,
+                f"Тип: {kind_title}",
+                f"Координати: {x}, {y}",
+                f"Ціль: {target}",
+            ]
+            markers.append(MapMarker(
+                cx, cy, "intermap", KIND_COLORS["intermap"],
+                event.tooltip or kind_title, "\n".join(lines), w, h,
+            ))
+        elif event.loot_rel:
+            if not show_loot:
+                continue
+            lines = [
+                event.tooltip or "Скриня / лут",
+                "Тип: скриня / лут ([event] loot)",
+                f"Координати: {x}, {y}",
+                f"Лут: {event.loot_rel}",
+            ]
+            if joined("loot_count"):
+                lines.append(f"Кількість: {joined('loot_count')}")
+            markers.append(MapMarker(
+                cx, cy, "loot", KIND_COLORS["loot"],
+                event.tooltip or "Скриня / лут", "\n".join(lines), w, h,
+            ))
+        elif fields.get("npc"):
+            if not show_npcs:
+                continue
+            lines = [
+                event.tooltip or "NPC",
+                "Тип: NPC ([event] npc)",
+                f"Координати: {x}, {y}",
+                f"Файл NPC: {joined('npc')}",
+            ]
+            markers.append(MapMarker(
+                cx, cy, "npc", KIND_COLORS["npc"],
+                event.tooltip or "NPC", "\n".join(lines), w, h,
+            ))
+        else:
+            if not show_events:
+                continue
+            lines = [
+                event.tooltip or "Подія",
+                "Тип: подія ([event])",
+                f"Координати: {x}, {y}",
+            ]
+            for key, caption in (
+                ("activate", "Активація"),
+                ("script", "Скрипт"),
+                ("set_status", "Встановлює статус"),
+                ("requires_status", "Потребує статус"),
+                ("msg", "Повідомлення"),
+            ):
+                if joined(key):
+                    lines.append(f"{caption}: {joined(key)}")
+            markers.append(MapMarker(
+                cx, cy, "event", KIND_COLORS["event"],
+                event.tooltip or "Подія", "\n".join(lines), w, h,
+            ))
+
+    if show_enemies:
+        for fields in info.enemy_fields:
+            loc = _marker_field_loc(fields)
+            if len(loc) < 2:
+                continue
+            x, y = loc[0], loc[1]
+            w = loc[2] if len(loc) > 2 else 1
+            h = loc[3] if len(loc) > 3 else 1
+            category = (fields.get("category") or ["enemy"])[0]
+            level = (fields.get("level") or [""])[0]
+            number = (fields.get("number") or [""])[0]
+            is_zone = w > 1 or h > 1 or (fields.get("type") or [""])[0] == "enemygroup"
+            lines = [
+                f"Монстр: {category}",
+                f"Категорія: {category}",
+                f"Координати: {x}, {y}",
+            ]
+            if level:
+                lines.append(f"Рівень: {level}")
+            if number:
+                lines.append(f"Кількість: {number}")
+            if is_zone:
+                lines.append(f"Зона спавну: {w} × {h} тайлів ({x}, {y})")
+            detail = "\n".join(lines)
+            markers.append(MapMarker(
+                x + max(w, 1) / 2, y + max(h, 1) / 2, "enemy",
+                KIND_COLORS["enemy"], f"Монстр: {category}", detail, w, h,
+            ))
+            if is_zone:
+                zones.append(SpawnZone(x, y, w, h, f"Монстр: {category}", detail))
+
+    if show_npcs:
+        for fields in info.npc_fields:
+            loc = _marker_field_loc(fields)
+            if len(loc) < 2:
+                continue
+            x, y = loc[0], loc[1]
+            w = loc[2] if len(loc) > 2 else 1
+            h = loc[3] if len(loc) > 3 else 1
+            filename = (fields.get("filename") or ["npc"])[0]
+            name = Path(filename).stem
+            vendor = ""
+            if conn is not None:
+                row = conn.execute(
+                    "SELECT name, vendor FROM npcs WHERE rel_path = ?", (filename,)
+                ).fetchone()
+                if row is not None:
+                    name = queries.localized(conn, row["name"], lang) or name
+                    vendor = " (торговець)" if row["vendor"] else ""
+            lines = [
+                f"NPC: {name}{vendor}",
+                f"Координати: {x}, {y}",
+                f"Файл: {filename}",
+            ]
+            markers.append(MapMarker(
+                x + max(w, 1) / 2, y + max(h, 1) / 2, "npc",
+                KIND_COLORS["npc"], f"NPC: {name}", "\n".join(lines), w, h,
+            ))
+
+    return markers, zones
+
+
 class MapsTab(QWidget):
     def __init__(
         self,
@@ -1106,151 +1270,15 @@ class MapsTab(QWidget):
         return _ints(fields.get("location", [""])[0] if fields.get("location") else None)
 
     def _build_markers(self, info: MapInfo) -> tuple[list[MapMarker], list[SpawnZone]]:
-        markers: list[MapMarker] = []
-        zones: list[SpawnZone] = []
-
-        for event in info.events:
-            if len(event.location) < 2:
-                continue
-            x, y = event.location[0], event.location[1]
-            w = event.location[2] if len(event.location) > 2 else 1
-            h = event.location[3] if len(event.location) > 3 else 1
-            cx, cy = x + max(w, 1) / 2, y + max(h, 1) / 2
-            fields = event.fields
-            field_text = {key: ", ".join(values) for key, values in fields.items()}
-
-            def joined(key: str, _text: dict[str, str] = field_text) -> str:
-                return _text.get(key, "")
-
-            if event.intermap_rel or fields.get("intramap"):
-                if not self.show_transitions_check.isChecked():
-                    continue
-                if event.intermap_rel:
-                    pos = ", ".join(str(v) for v in event.intermap_pos)
-                    target = f"{event.intermap_rel} ({pos})" if pos else event.intermap_rel
-                    kind_title = "Перехід на іншу карту"
-                else:
-                    kind_title = "Телепорт (intramap)"
-                    target = joined("intramap")
-                lines = [
-                    event.tooltip or kind_title,
-                    f"Тип: {kind_title}",
-                    f"Координати: {x}, {y}",
-                    f"Ціль: {target}",
-                ]
-                markers.append(MapMarker(
-                    cx, cy, "intermap", KIND_COLORS["intermap"],
-                    event.tooltip or kind_title, "\n".join(lines), w, h,
-                ))
-            elif event.loot_rel:
-                if not self.show_loot_check.isChecked():
-                    continue
-                lines = [
-                    event.tooltip or "Скриня / лут",
-                    "Тип: скриня / лут ([event] loot)",
-                    f"Координати: {x}, {y}",
-                    f"Лут: {event.loot_rel}",
-                ]
-                if joined("loot_count"):
-                    lines.append(f"Кількість: {joined('loot_count')}")
-                markers.append(MapMarker(
-                    cx, cy, "loot", KIND_COLORS["loot"],
-                    event.tooltip or "Скриня / лут", "\n".join(lines), w, h,
-                ))
-            elif fields.get("npc"):
-                if not self.show_npcs_check.isChecked():
-                    continue
-                lines = [
-                    event.tooltip or "NPC",
-                    "Тип: NPC ([event] npc)",
-                    f"Координати: {x}, {y}",
-                    f"Файл NPC: {joined('npc')}",
-                ]
-                markers.append(MapMarker(
-                    cx, cy, "npc", KIND_COLORS["npc"],
-                    event.tooltip or "NPC", "\n".join(lines), w, h,
-                ))
-            else:
-                if not self.show_events_check.isChecked():
-                    continue
-                lines = [
-                    event.tooltip or "Подія",
-                    "Тип: подія ([event])",
-                    f"Координати: {x}, {y}",
-                ]
-                for key, caption in (
-                    ("activate", "Активація"),
-                    ("script", "Скрипт"),
-                    ("set_status", "Встановлює статус"),
-                    ("requires_status", "Потребує статус"),
-                    ("msg", "Повідомлення"),
-                ):
-                    if joined(key):
-                        lines.append(f"{caption}: {joined(key)}")
-                markers.append(MapMarker(
-                    cx, cy, "event", KIND_COLORS["event"],
-                    event.tooltip or "Подія", "\n".join(lines), w, h,
-                ))
-
-        if self.show_enemies_check.isChecked():
-            for fields in info.enemy_fields:
-                loc = self._field_loc(fields)
-                if len(loc) < 2:
-                    continue
-                x, y = loc[0], loc[1]
-                w = loc[2] if len(loc) > 2 else 1
-                h = loc[3] if len(loc) > 3 else 1
-                category = (fields.get("category") or ["enemy"])[0]
-                level = (fields.get("level") or [""])[0]
-                number = (fields.get("number") or [""])[0]
-                is_zone = w > 1 or h > 1 or (fields.get("type") or [""])[0] == "enemygroup"
-                lines = [
-                    f"Монстр: {category}",
-                    f"Категорія: {category}",
-                    f"Координати: {x}, {y}",
-                ]
-                if level:
-                    lines.append(f"Рівень: {level}")
-                if number:
-                    lines.append(f"Кількість: {number}")
-                if is_zone:
-                    lines.append(f"Зона спавну: {w} × {h} тайлів ({x}, {y})")
-                detail = "\n".join(lines)
-                markers.append(MapMarker(
-                    x + max(w, 1) / 2, y + max(h, 1) / 2, "enemy",
-                    KIND_COLORS["enemy"], f"Монстр: {category}", detail, w, h,
-                ))
-                if is_zone:
-                    zones.append(SpawnZone(x, y, w, h, f"Монстр: {category}", detail))
-
-        if self.show_npcs_check.isChecked():
-            for fields in info.npc_fields:
-                loc = self._field_loc(fields)
-                if len(loc) < 2:
-                    continue
-                x, y = loc[0], loc[1]
-                w = loc[2] if len(loc) > 2 else 1
-                h = loc[3] if len(loc) > 3 else 1
-                filename = (fields.get("filename") or ["npc"])[0]
-                name = Path(filename).stem
-                vendor = ""
-                row = self.conn.execute(
-                    "SELECT name, vendor FROM npcs WHERE rel_path = ?", (filename,)
-                ).fetchone()
-                if row is not None:
-                    name = queries.localized(self.conn, row["name"], "uk") or name
-                    vendor = " (торговець)" if row["vendor"] else ""
-                lines = [
-                    f"NPC: {name}{vendor}",
-                    f"Координати: {x}, {y}",
-                    f"Файл: {filename}",
-                ]
-                markers.append(MapMarker(
-                    x + max(w, 1) / 2, y + max(h, 1) / 2, "npc",
-                    KIND_COLORS["npc"], f"NPC: {name}", "\n".join(lines), w, h,
-                ))
-
-        return markers, zones
+        return build_map_markers(
+            info,
+            self.conn,
+            show_enemies=self.show_enemies_check.isChecked(),
+            show_loot=self.show_loot_check.isChecked(),
+            show_transitions=self.show_transitions_check.isChecked(),
+            show_npcs=self.show_npcs_check.isChecked(),
+            show_events=self.show_events_check.isChecked(),
+        )
 
     # -- marker details ------------------------------------------------------------
     def _on_marker_hovered(self, index: int) -> None:
