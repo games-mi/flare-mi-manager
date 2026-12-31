@@ -74,6 +74,7 @@ class MainWindow(QMainWindow):
             lang=self.lang,
             stack=stack,
             layout_path=self.settings_path.parent / "locations_layout.json",
+            settings_path=self.settings_path,
         )
         self.maps_tab = MapsTab(
             self.conn, stack, lang=self.lang, settings_path=self.settings_path

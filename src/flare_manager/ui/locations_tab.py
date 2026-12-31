@@ -16,7 +16,7 @@ import sqlite3
 from collections import defaultdict, deque
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -42,6 +42,7 @@ from flare_manager.core.save_reader import find_heroes
 from flare_manager.storage import queries
 from flare_manager.storage.settings import (
     LOCATIONS_LAYOUT_VERSION,
+    AppSettings,
     load_locations_layout,
     save_locations_layout,
 )
@@ -205,6 +206,7 @@ class LocationsTab(QWidget):
         lang: str = "uk",
         stack: ModStack | None = None,
         layout_path: Path | None = None,
+        settings_path: Path | None = None,
     ) -> None:
         super().__init__()
         self.conn = conn
@@ -220,6 +222,12 @@ class LocationsTab(QWidget):
         self._layout_migrated = False
         self._auto_positions: dict[str, tuple[float, float]] = {}
         self._current_map_rel: str | None = None
+        # Persisted UI state (settings.json): splitters, selected location,
+        # per-location canvas views. None path means in-memory only.
+        self.settings_path = Path(settings_path) if settings_path is not None else None
+        self._restoring = False
+        self._map_views: dict[str, dict[str, float]] = {}
+        self._pending_selected_rel: str | None = None
         self.heroes_by_map: dict[str, list[str]] = {}
         self._build_ui()
         self.refresh_heroes()
@@ -228,6 +236,65 @@ class LocationsTab(QWidget):
     def set_lang(self, lang: str) -> None:
         self.lang = lang
         self.rebuild_graph()
+
+    # -- persisted UI state (settings.json) --------------------------------
+    def _restore_state(self) -> None:
+        if self.settings_path is None:
+            return
+        settings = AppSettings.load(self.settings_path)
+        self._restoring = True
+        try:
+            for splitter, sizes in (
+                (self.main_splitter, settings.locations_splitter_sizes),
+                (self.detail_splitter, settings.locations_detail_splitter_sizes),
+            ):
+                if sizes and len(sizes) == 2 and all(v > 0 for v in sizes):
+                    splitter.setSizes([int(v) for v in sizes])
+            self._pending_selected_rel = settings.locations_selected_rel
+            self._map_views = {
+                rel: dict(view) for rel, view in settings.locations_views.items()
+            }
+        finally:
+            self._restoring = False
+
+    def _capture_current_view(self) -> None:
+        """Remember the canvas view of the shown map (once user zoomed/panned)."""
+        rel = self._current_map_rel
+        if not rel or not self.map_canvas.width_tiles or self.map_canvas._auto_fit:
+            return
+        self._map_views[rel] = {
+            "scale": float(self.map_canvas.scale),
+            "offset_x": float(self.map_canvas.offset.x()),
+            "offset_y": float(self.map_canvas.offset.y()),
+            "angle": float(self.map_canvas.angle),
+        }
+
+    def _save_state(self, *_args: object) -> None:
+        if self.settings_path is None or self._restoring:
+            return
+        self._capture_current_view()
+        try:
+            settings = AppSettings.load(self.settings_path)
+            for attr, splitter in (
+                ("locations_splitter_sizes", self.main_splitter),
+                ("locations_detail_splitter_sizes", self.detail_splitter),
+            ):
+                sizes = splitter.sizes()
+                if len(sizes) == 2 and all(v > 0 for v in sizes):
+                    setattr(settings, attr, [int(v) for v in sizes])
+            settings.locations_selected_rel = (
+                self._current_map_rel or self._pending_selected_rel
+            )
+            settings.locations_views = {
+                rel: dict(view) for rel, view in self._map_views.items()
+            }
+            settings.save(self.settings_path)
+        except OSError:
+            pass  # persisted UI state is a nicety; never break the UI over it
+
+    def closeEvent(self, event) -> None:
+        self._save_state()
+        super().closeEvent(event)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -250,7 +317,8 @@ class LocationsTab(QWidget):
         toolbar.addStretch(1)
         root.addLayout(toolbar)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = self.main_splitter
         self.scene = QGraphicsScene()
         self.view = QGraphicsView(self.scene)
         self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -281,6 +349,11 @@ class LocationsTab(QWidget):
         splitter.addWidget(self.detail_splitter)
         splitter.setSizes([820, 400])
         root.addWidget(splitter, 1)
+
+        self.main_splitter.splitterMoved.connect(self._save_state)
+        self.detail_splitter.splitterMoved.connect(self._save_state)
+        self.map_canvas.view_changed.connect(self._save_state)
+        self._restore_state()
 
     # -- heroes (live save reading) -------------------------------------
     def refresh_heroes(self) -> None:
@@ -387,11 +460,10 @@ class LocationsTab(QWidget):
             end = positions.get(edge["intermap_rel"])
             if start is None or end is None:
                 continue
-            requires = json.loads(edge["requires_status_json"] or "[]")
-            is_waypoint = any("waypoint" in status for status in requires)
-            pen = QPen(QColor("#7fb069" if is_waypoint else "#5b7a99"))
+            to_hyperspace = edge["map_rel"] == ROOT_MAP or edge["intermap_rel"] == ROOT_MAP
+            pen = QPen(QColor("#ef4444" if to_hyperspace else "#5b7a99"))
             pen.setWidth(1.4)
-            if is_waypoint:
+            if to_hyperspace:
                 pen.setStyle(Qt.PenStyle.DashLine)
             line = self.scene.addLine(
                 start[0] + NODE_W / 2,
@@ -406,7 +478,10 @@ class LocationsTab(QWidget):
             self._selection_connected = True
         if ROOT_MAP in self.nodes:
             self.view.centerOn(self.nodes[ROOT_MAP])
-        self._select(ROOT_MAP if ROOT_MAP in self.nodes else (maps[0]["rel_path"] if maps else ""))
+        if self._pending_selected_rel in self.nodes:
+            self._select(self._pending_selected_rel)
+        else:
+            self._select(ROOT_MAP if ROOT_MAP in self.nodes else (maps[0]["rel_path"] if maps else ""))
 
     # -- layout persistence (portable JSON file) ---------------------------
     # Offsets are stored relative to the auto (BFS) positions, so a layout
@@ -520,6 +595,7 @@ class LocationsTab(QWidget):
         its wheel-zoom / drag-pan / marker-tooltip behaviour, and hovering a
         marker shows its title as a tooltip.
         """
+        self._capture_current_view()  # view of the map being left, if any
         self._current_map_rel = rel_path or None
         self.map_canvas.set_map([], [], None, None)
         self.map_canvas.set_markers([], [])
@@ -548,16 +624,27 @@ class LocationsTab(QWidget):
         )
         markers, zones = build_map_markers(info, self.conn, lang=self.lang)
         self.map_canvas.set_markers(markers, zones)
+        # Restore this location's saved zoom/pan/angle instead of the auto-fit.
+        view = self._map_views.get(rel_path)
+        if view is not None:
+            self.map_canvas.angle = float(view["angle"])
+            self.map_canvas.scale = max(0.25, min(40.0, float(view["scale"])))
+            self.map_canvas.offset = QPointF(view["offset_x"], view["offset_y"])
+            self.map_canvas._auto_fit = False
+            self.map_canvas.update()
         self.map_title_label.setText(caption)
 
     def _select(self, rel_path: str) -> None:
         if not rel_path:
             self.detail.clear()
+            self._pending_selected_rel = None
             self._load_location_map("")
+            self._save_state()
             return
         row = self.conn.execute("SELECT * FROM maps WHERE rel_path = ?", (rel_path,)).fetchone()
         if row is None:
             return
+        self._pending_selected_rel = rel_path
         title = queries.localized(self.conn, row["title"], self.lang) or rel_path
         lines = [
             f"{title}",
@@ -569,7 +656,7 @@ class LocationsTab(QWidget):
         detail = queries.map_detail(self.conn, rel_path)
 
         if detail["outgoing"]:
-            lines.append("\nПереходи (зеленим пунктиром на схемі — вейпоїнти гіперпростору):")
+            lines.append("\nПереходи (червоним пунктиром на схемі — зв'язок із гіперпростором):")
             for edge in detail["outgoing"]:
                 requires = json.loads(edge["requires_status_json"] or "[]")
                 suffix = f"  [потрібен статус: {', '.join(requires)}]" if requires else ""
@@ -607,3 +694,4 @@ class LocationsTab(QWidget):
 
         self.detail.setPlainText("\n".join(lines))
         self._load_location_map(rel_path, title)
+        self._save_state()

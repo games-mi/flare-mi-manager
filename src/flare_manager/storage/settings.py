@@ -257,6 +257,12 @@ class AppSettings:
     maps_panel_visible: bool | None = None
     # Per-map canvas views (zoom/pan/angle), keyed by map rel_path.
     maps_views: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Locations tab: splitter sizes (graph|detail, detail|map), the selected
+    # location, and per-location canvas views on the bottom map pane.
+    locations_splitter_sizes: list[int] | None = None
+    locations_detail_splitter_sizes: list[int] | None = None
+    locations_selected_rel: str | None = None
+    locations_views: dict[str, dict[str, float]] = field(default_factory=dict)
     # Items tab controls: search/filters/sort, selection and layout.
     # Quality/bonus_stat None means "all" (combo index 0), bonus_min None
     # means 0 (any bonus value).
@@ -356,6 +362,12 @@ class AppSettings:
             maps_angle=_float_or_none(data.get("maps_angle")),
             maps_panel_visible=_bool_or_none(data.get("maps_panel_visible")),
             maps_views=_view_dict(data.get("maps_views")),
+            locations_splitter_sizes=_int_list(data.get("locations_splitter_sizes")),
+            locations_detail_splitter_sizes=_int_list(
+                data.get("locations_detail_splitter_sizes")
+            ),
+            locations_selected_rel=_str_or_none(data.get("locations_selected_rel")),
+            locations_views=_view_dict(data.get("locations_views")),
             items_search_text=_str_or_none(data.get("items_search_text")),
             items_quality=_str_or_none(data.get("items_quality")),
             items_unique_only=_bool_or_none(data.get("items_unique_only")),
@@ -435,6 +447,10 @@ class AppSettings:
             "maps_angle": self.maps_angle,
             "maps_panel_visible": self.maps_panel_visible,
             "maps_views": self.maps_views,
+            "locations_splitter_sizes": self.locations_splitter_sizes,
+            "locations_detail_splitter_sizes": self.locations_detail_splitter_sizes,
+            "locations_selected_rel": self.locations_selected_rel,
+            "locations_views": self.locations_views,
             "items_search_text": self.items_search_text,
             "items_quality": self.items_quality,
             "items_unique_only": self.items_unique_only,
