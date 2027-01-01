@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -67,7 +68,9 @@ class SettingsDialog(QDialog):
             edit.setText(chosen)
 
     def collect(self) -> AppSettings:
-        return AppSettings(
+        # replace() keeps every other persisted setting (e.g. Maps tab state).
+        return replace(
+            self.settings,
             mods_dir=self.mods_edit.text().strip() or None,
             user_data_dir=self.user_data_edit.text().strip() or None,
             user_config_dir=self.user_config_edit.text().strip() or None,

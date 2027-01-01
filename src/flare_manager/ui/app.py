@@ -9,11 +9,17 @@ from PySide6.QtWidgets import QApplication
 
 from flare_manager.core.paths import build_mod_stack, find_game_paths
 from flare_manager.storage.settings import AppSettings, default_settings_path
+from flare_manager.ui.app_icon import app_icon
 from flare_manager.ui.main_window import MainWindow
 
 
 def run_gui(db_path: Path, mods_dir: Path | None = None) -> int:
     app = QApplication(sys.argv)
+    # Match the freedesktop entry (packaging/flare-mi-manager.desktop) so the
+    # window manager (Linux Mint/Cinnamon panel) shows the app icon/name.
+    app.setApplicationName("flare-mi-manager")
+    app.setDesktopFileName("flare-mi-manager")
+    app.setWindowIcon(app_icon())
     game_paths = None
     stack = None
     settings_path = default_settings_path(db_path)

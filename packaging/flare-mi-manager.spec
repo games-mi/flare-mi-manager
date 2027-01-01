@@ -7,7 +7,7 @@ a = Analysis(
     [os.path.join(ROOT, "src", "flare_manager", "cli.py")],
     pathex=[os.path.join(ROOT, "src")],
     binaries=[],
-    datas=[],
+    datas=[(os.path.join(ROOT, "assets", "flare-mi-manager.png"), "assets")],
     hiddenimports=["PySide6.QtWidgets", "PySide6.QtGui", "PySide6.QtCore"],
     hookspath=[],
     hooksconfig={},
