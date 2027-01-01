@@ -126,6 +126,62 @@ def _view_dict(value: object) -> dict[str, dict[str, float]]:
     return result
 
 
+LOCATIONS_LAYOUT_VERSION = 1
+
+
+def _layout_positions_dict(value: object) -> dict[str, tuple[float, float]]:
+    """Sanitize Locations graph offsets: {rel_path: [dx, dy]}."""
+    if not isinstance(value, dict):
+        return {}
+    result: dict[str, tuple[float, float]] = {}
+    for rel, entry in value.items():
+        if not isinstance(rel, str) or not rel:
+            continue
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            continue
+        dx = _float_or_none(entry[0])
+        dy = _float_or_none(entry[1])
+        if dx is None or dy is None or abs(dx) > 1_000_000 or abs(dy) > 1_000_000:
+            continue
+        result[rel] = (round(dx, 1), round(dy, 1))
+    return result
+
+
+def load_locations_layout(path: Path) -> dict[str, tuple[float, float]]:
+    """Read portable Locations offsets ({rel_path: (dx, dy)}); {} if absent/bad."""
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get("version") != LOCATIONS_LAYOUT_VERSION:
+        return {}
+    return _layout_positions_dict(data.get("positions"))
+
+
+def save_locations_layout(
+    path: Path, positions: dict[str, tuple[float, float]]
+) -> None:
+    """Atomically write Locations offsets as portable JSON (sorted keys)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": LOCATIONS_LAYOUT_VERSION,
+        "positions": {
+            rel: [round(dx, 1), round(dy, 1)]
+            for rel, (dx, dy) in sorted(positions.items())
+        },
+    }
+    tmp_path = path.with_name(path.name + ".tmp")
+    tmp_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    tmp_path.replace(path)
+
+
 ITEMS_QUEST_MODES = ("all", "quest", "nonquest")
 ITEMS_SORT_KEYS = ("name", "level", "price", "id")
 
@@ -201,6 +257,12 @@ class AppSettings:
     maps_panel_visible: bool | None = None
     # Per-map canvas views (zoom/pan/angle), keyed by map rel_path.
     maps_views: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Locations tab: splitter sizes (graph|detail, detail|map), the selected
+    # location, and per-location canvas views on the bottom map pane.
+    locations_splitter_sizes: list[int] | None = None
+    locations_detail_splitter_sizes: list[int] | None = None
+    locations_selected_rel: str | None = None
+    locations_views: dict[str, dict[str, float]] = field(default_factory=dict)
     # Items tab controls: search/filters/sort, selection and layout.
     # Quality/bonus_stat None means "all" (combo index 0), bonus_min None
     # means 0 (any bonus value).
@@ -300,6 +362,12 @@ class AppSettings:
             maps_angle=_float_or_none(data.get("maps_angle")),
             maps_panel_visible=_bool_or_none(data.get("maps_panel_visible")),
             maps_views=_view_dict(data.get("maps_views")),
+            locations_splitter_sizes=_int_list(data.get("locations_splitter_sizes")),
+            locations_detail_splitter_sizes=_int_list(
+                data.get("locations_detail_splitter_sizes")
+            ),
+            locations_selected_rel=_str_or_none(data.get("locations_selected_rel")),
+            locations_views=_view_dict(data.get("locations_views")),
             items_search_text=_str_or_none(data.get("items_search_text")),
             items_quality=_str_or_none(data.get("items_quality")),
             items_unique_only=_bool_or_none(data.get("items_unique_only")),
@@ -379,6 +447,10 @@ class AppSettings:
             "maps_angle": self.maps_angle,
             "maps_panel_visible": self.maps_panel_visible,
             "maps_views": self.maps_views,
+            "locations_splitter_sizes": self.locations_splitter_sizes,
+            "locations_detail_splitter_sizes": self.locations_detail_splitter_sizes,
+            "locations_selected_rel": self.locations_selected_rel,
+            "locations_views": self.locations_views,
             "items_search_text": self.items_search_text,
             "items_quality": self.items_quality,
             "items_unique_only": self.items_unique_only,
@@ -411,3 +483,9 @@ class AppSettings:
 
 def default_settings_path(db_path: Path) -> Path:
     return Path(db_path).parent / "settings.json"
+
+
+def default_layout_path(db_path: Path) -> Path:
+    """Portable Locations graph layout, kept apart from settings.json
+    (which also holds machine-specific game paths)."""
+    return Path(db_path).parent / "locations_layout.json"
